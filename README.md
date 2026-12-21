@@ -1,5 +1,7 @@
 # 에이전트 마을 (AgentVillage)
 
+![Dock 위 마을에서 Claude·Codex 주민들이 일하는 모습](docs/village.gif)
+
 Dock 바로 위에 사는 작은 픽셀 마을입니다. Claude Code·Codex 세션 하나가 주민 한 명이 되고,
 에이전트가 하는 일이 마을 생활로 보입니다. `~/Downloads`에 파일이 들어오면 항구에 배가 들어옵니다.
 
