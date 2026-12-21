@@ -13,10 +13,10 @@ enum Station: String {
     static func of(tool: String) -> Station {
         if tool.hasPrefix("mcp__") { return .market }
         switch tool {
-        case "Bash", "BashOutput", "KillShell", "KillBash", "Monitor": return .forge
-        case "Edit", "Write", "MultiEdit", "NotebookEdit": return .workshop
-        case "Read", "Grep", "Glob", "LS", "LSP", "Skill", "ToolSearch": return .library
-        case "WebSearch", "WebFetch": return .gate
+        case "Bash", "BashOutput", "KillShell", "KillBash", "Monitor", "exec_command", "shell", "local_shell", "write_stdin": return .forge
+        case "Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch": return .workshop
+        case "Read", "Grep", "Glob", "LS", "LSP", "Skill", "ToolSearch", "view_image", "read_file", "list_dir", "grep_files": return .library
+        case "WebSearch", "WebFetch", "web_search": return .gate
         default: return .square
         }
     }
@@ -80,26 +80,40 @@ final class Villager {
     var prompt = ""
     var duplicate = false
 
-    init(id: String, name: String, homeX: CGFloat, shirt: UInt32, number: Int) {
+    let agent: AgentKind
+
+    init(id: String, name: String, homeX: CGFloat, shirt: UInt32, number: Int, agent: AgentKind) {
         self.id = id
         self.name = name
         self.homeX = homeX
         self.shirt = shirt
         self.number = number
+        self.agent = agent
         let h = stableHash(id + name)
+        // 어디서 왔는지 모자로 구분한다: Claude Code는 맨머리, Codex는 검은 베레, 대화 앱 손님은 여행자 두건
+        let hat: UInt32?
+        switch agent {
+        case .claude: hat = nil
+        case .codex: hat = 0x2d3436
+        case .claudeApp: hat = 0xe17055
+        case .chatgpt: hat = 0x00a884
+        }
         actor = Actor(x: homeX, shirt: shirt,
                       hair: C.hairs[Int((h >> 8) % UInt64(C.hairs.count))],
-                      skin: C.skins[Int((h >> 16) % UInt64(C.skins.count))])
+                      skin: C.skins[Int((h >> 16) % UInt64(C.skins.count))], hat: hat)
     }
 
     /// 같은 이름이 둘 이상이면 ①②③ 번호를 붙인다.
-    var displayName: String { duplicate ? "\(name) \(circled(number))" : name }
+    var displayName: String {
+        let base = duplicate ? "\(name) \(circled(number))" : name
+        return agent == .codex ? base + " · Codex" : base
+    }
 
     /// 지금 하는 일을 한눈에 보여 주는 아이콘.
     var icon: String {
         switch state {
         case .idle: "😌"
-        case .thinking: "💭"
+        case .thinking: agent.isChatApp ? "💬" : "💭"
         case .working(let s):
             switch s {
             case .forge: "🔨"; case .workshop: "🪚"; case .library: "📖"
@@ -114,8 +128,8 @@ final class Villager {
 
     var statusText: String {
         switch state {
-        case .idle: "광장에서 쉬는 중"
-        case .thinking: "궁리하는 중"
+        case .idle: agent.isChatApp ? "앱 켜 둠 — 쉬는 중" : "광장에서 쉬는 중"
+        case .thinking: agent.isChatApp ? "대화하는 중" : "궁리하는 중"
         case .working(let s): "\(s.title)에서 \(lastTool)"
         case .waiting: "승인 필요 — 터미널을 확인해 주세요"
         case .done: "일 마침 — 결과를 확인해 주세요"
@@ -550,6 +564,12 @@ final class VillageScene: SKScene {
         switch e.name {
         case "SessionStart":
             break
+        case "AppFocus":
+            setState(v, .thinking)
+        case "AppBlur", "Interrupt":
+            setState(v, .idle)
+        case "SubagentStart":
+            addApprentice(v)
         case "UserPromptSubmit":
             let p = e.prompt.split(whereSeparator: { $0.isNewline }).first.map(String.init) ?? ""
             let clean = p.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
@@ -560,12 +580,17 @@ final class VillageScene: SKScene {
             awayLog?.tools += 1
             gain(1)
             store.s.tools += 1
-            if e.tool == "Task" || e.tool == "Agent" { addApprentice(v) }
+            if e.agent == .claude && (e.tool == "Task" || e.tool == "Agent") { addApprentice(v) }
+            if e.tool == "request_user_input" {
+                awayLog?.asked.append(v.displayName)
+                setState(v, .waiting)
+                break
+            }
             let st = Station.of(tool: e.tool)
             v.lastStation = st
             setState(v, st == .gate ? .away : .working(st))
         case "PostToolUse", "PostToolUseFailure":
-            if e.tool == "Task" || e.tool == "Agent" { removeApprentice(v) }
+            if e.agent == .claude && (e.tool == "Task" || e.tool == "Agent") { removeApprentice(v) }
             if v.state == .waiting || v.state == .away { setState(v, .working(v.lastStation == .gate ? .square : v.lastStation)) }
         case "PermissionRequest":
             awayLog?.asked.append(v.displayName)
@@ -606,9 +631,9 @@ final class VillageScene: SKScene {
         let start = Int(stableHash(e.session) % UInt64(C.shirts.count))
         let shirt = (0..<C.shirts.count).map { C.shirts[(start + $0) % C.shirts.count] }.first { !used.contains($0) }
             ?? C.shirts[start]
-        let taken = Set(villagers.values.filter { $0.name == name }.map(\.number))
+        let taken = Set(villagers.values.filter { $0.name == name && $0.agent == e.agent }.map(\.number))
         let number = (1...).first { !taken.contains($0) }!
-        let v = Villager(id: e.session, name: name, homeX: home, shirt: shirt, number: number)
+        let v = Villager(id: e.session, name: name, homeX: home, shirt: shirt, number: number, agent: e.agent)
         v.actor.node.alpha = 0
         v.actor.node.run(.fadeIn(withDuration: 0.6))
         actors.addChild(v.actor.node)
@@ -619,14 +644,14 @@ final class VillageScene: SKScene {
         villagers[e.session] = v
         store.s.sessions += 1
         refreshDuplicates()
-        say("\(v.displayName) 주민이 나왔어요", over: v.actor.node, lift: 30)
+        say(v.agent.isChatApp ? "\(v.displayName) 손님이 왔어요" : "\(v.displayName) 주민이 나왔어요", over: v.actor.node, lift: 30)
         return v
     }
 
     private func refreshDuplicates() {
         var counts: [String: Int] = [:]
-        for v in villagers.values { counts[v.name, default: 0] += 1 }
-        for v in villagers.values { v.duplicate = (counts[v.name] ?? 0) > 1 }
+        for v in villagers.values { counts[v.name + "|" + v.agent.rawValue, default: 0] += 1 }
+        for v in villagers.values { v.duplicate = (counts[v.name + "|" + v.agent.rawValue] ?? 0) > 1 }
     }
 
     private func projectName(_ cwd: String) -> String {
@@ -1074,7 +1099,7 @@ final class VillageScene: SKScene {
 
     private func cleanupStale() {
         let d = Date()
-        for v in villagers.values where v.state != .leaving {
+        for v in villagers.values where v.state != .leaving && !v.agent.isChatApp {
             let age = d.timeIntervalSince(v.lastEvent)
             let limit: TimeInterval = (v.state == .done || v.state == .waiting) ? 4 * 3600 : 45 * 60
             if age > limit { setState(v, .leaving) }
@@ -1182,8 +1207,8 @@ final class VillageScene: SKScene {
 
     // MARK: 메뉴바용 요약
 
-    var roster: [(name: String, status: String, state: VState, icon: String, prompt: String, shirt: UInt32)] {
-        order.compactMap { villagers[$0] }.map { ($0.displayName, $0.statusText, $0.state, $0.icon, $0.prompt, $0.shirt) }
+    var roster: [(name: String, status: String, state: VState, icon: String, prompt: String, shirt: UInt32, agent: AgentKind)] {
+        order.compactMap { villagers[$0] }.map { ($0.displayName, $0.statusText, $0.state, $0.icon, $0.prompt, $0.shirt, $0.agent) }
     }
 }
 

@@ -11,7 +11,7 @@ enum LoginItem {
 
 /// 처음 실행할 때 한 번 보여 주는 안내 창.
 struct OnboardingView: View {
-    @State private var connected = HookInstaller.isInstalled
+    @State private var connected: [HookTarget: Bool] = Dictionary(uniqueKeysWithValues: HookTarget.allCases.map { ($0, $0.isInstalled) })
     @State private var login = LoginItem.isEnabled
     @State private var error: String?
     let close: () -> Void
@@ -33,26 +33,33 @@ struct OnboardingView: View {
             GroupBox {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("마을이 읽는 것").font(.callout.bold())
-                    Text("• Claude Code가 쓰는 도구 이름, 작업 폴더 이름, 요청의 첫 줄\n• 다운로드 폴더에 새로 생긴 파일의 이름과 크기 (내용은 열지 않아요)\n• 마지막 키보드·마우스 입력 뒤 지난 시간 (무엇을 입력했는지는 보지 않아요)\n모두 이 Mac 안에서만 쓰고 어디로도 보내지 않아요.")
+                    Text("• Claude Code·Codex가 쓰는 도구 이름, 작업 폴더 이름, 요청의 첫 줄\n• Claude 앱·ChatGPT 앱이 켜져 있는지, 앞에 떠 있는지 (대화 내용은 보지 않아요)\n• 다운로드 폴더에 새로 생긴 파일의 이름과 크기 (내용은 열지 않아요)\n• 마지막 키보드·마우스 입력 뒤 지난 시간 (무엇을 입력했는지는 보지 않아요)\n모두 이 Mac 안에서만 쓰고 어디로도 보내지 않아요.")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            Toggle(isOn: Binding(get: { connected }, set: { on in
-                do {
-                    if on { try HookInstaller.install() } else { try HookInstaller.uninstall() }
-                    connected = HookInstaller.isInstalled
-                    error = nil
-                } catch { self.error = error.localizedDescription }
-            })) {
-                VStack(alignment: .leading) {
-                    Text("Claude Code 연결")
-                    Text("~/.claude/settings.json 에 훅을 추가해요. 기존 설정은 그대로 두고 처음 한 번 백업을 남겨요.")
-                        .font(.caption).foregroundStyle(.secondary)
+            ForEach(HookTarget.allCases.filter { $0.isPresent || $0.isInstalled }, id: \.self) { t in
+                Toggle(isOn: Binding(get: { connected[t] ?? false }, set: { on in
+                    do {
+                        if on { try t.install() } else { try t.uninstall() }
+                        connected[t] = t.isInstalled
+                        error = nil
+                    } catch { self.error = error.localizedDescription }
+                })) {
+                    VStack(alignment: .leading) {
+                        Text("\(t.title) 연결")
+                        Text(t == .codex
+                             ? "\(t.displayPath) 에 훅을 추가해요. Codex에서 /hooks 로 한 번 승인해야 동작해요."
+                             : "\(t.displayPath) 에 훅을 추가해요. 데스크톱 앱의 Code 탭도 같이 연결돼요.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
+            Text("Claude 데스크톱 채팅과 ChatGPT 앱은 훅이 없어서, 켜져 있으면 손님이 오고 앞에 띄워 두면 대화 중으로만 보여요. 메뉴에서 끌 수 있어요.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             Toggle("로그인할 때 마을 열기", isOn: Binding(get: { login }, set: { on in
                 do { try LoginItem.set(on); login = LoginItem.isEnabled; error = nil } catch { self.error = error.localizedDescription }
             }))

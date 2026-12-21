@@ -11,7 +11,21 @@ enum Paths {
     static var state: URL { base.appendingPathComponent("state.json") }
 }
 
+/// 마을 주민이 어느 도구에서 왔는가.
+enum AgentKind: String {
+    case claude, codex, claudeApp, chatgpt
+
+    var title: String {
+        switch self {
+        case .claude: "Claude Code"; case .codex: "Codex"; case .claudeApp: "Claude 앱"; case .chatgpt: "ChatGPT"
+        }
+    }
+    /// 대화형 앱 손님인가 (훅이 없어 앱이 켜져 있는지·보고 있는지만 안다).
+    var isChatApp: Bool { self == .claudeApp || self == .chatgpt }
+}
+
 struct HookEvent {
+    var agent: AgentKind = .claude
     var name: String
     var session: String
     var cwd: String
@@ -78,8 +92,11 @@ final class EventFeed {
             let line = pending.subdata(in: pending.startIndex..<nl)
             pending = pending.subdata(in: (nl + 1)..<pending.endIndex)
             guard !line.isEmpty,
-                  let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-                  let ev = HookEvent(json: obj) else { continue }
+                  let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
+            // Codex 훅은 {"agent":"codex","e":{…}} 로 감싸서 남긴다
+            let payload = (obj["e"] as? [String: Any]) ?? obj
+            guard var ev = HookEvent(json: payload) else { continue }
+            if let a = obj["agent"] as? String, let k = AgentKind(rawValue: a) { ev.agent = k }
             onEvent(ev)
         }
     }

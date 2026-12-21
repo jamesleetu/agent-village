@@ -1,6 +1,6 @@
 # 에이전트 마을 (AgentVillage)
 
-Dock 바로 위에 사는 작은 픽셀 마을입니다. Claude Code 세션 하나가 주민 한 명이 되고,
+Dock 바로 위에 사는 작은 픽셀 마을입니다. Claude Code·Codex 세션 하나가 주민 한 명이 되고,
 에이전트가 하는 일이 마을 생활로 보입니다. `~/Downloads`에 파일이 들어오면 항구에 배가 들어옵니다.
 
 ## 주민이 하는 일
@@ -18,6 +18,16 @@ Dock 바로 위에 사는 작은 픽셀 마을입니다. Claude Code 세션 하�
 | 세션 종료 | 집으로 돌아감 |
 
 이름표는 작업 폴더 이름입니다. 메뉴바 🏘 아이콘에 승인 대기·완료 수가 뜨고, 메뉴에서 주민별 현황을 볼 수 있습니다.
+
+## 연결되는 도구
+
+| 도구 | 방식 | 보이는 것 |
+|---|---|---|
+| Claude Code (터미널, IDE, 데스크톱 앱 Code 탭) | `~/.claude/settings.json` 훅 | 도구 사용, 승인 대기, 완료, 요청 첫 줄 (맨머리) |
+| Codex (CLI, 데스크톱 앱) | `~/.codex/hooks.json` 훅. Codex에서 `/hooks`로 한 번 승인 필요 | 위와 같음, 이름표에 `· Codex` (검은 베레) |
+| Claude 데스크톱 채팅, ChatGPT 앱 | 훅이 없어 앱이 켜져 있는지·앞에 떠 있는지만 봄 | 켜져 있으면 손님(여행자 두건), 앞에 띄우면 💬 대화 중 |
+
+Codex의 `apply_patch`는 목공소, 셸은 대장간, `request_user_input`은 🙋 대기로 보입니다. 대화 앱 손님은 메뉴에서 끌 수 있습니다.
 
 ## 다운로드 항구
 
@@ -49,11 +59,11 @@ brew install --cask jamesleetu/tap/agent-village
 ```
 
 또는 [Releases](https://github.com/jamesleetu/agent-village/releases)에서 dmg를 받아 응용 프로그램 폴더로 옮깁니다.
-처음 실행하면 안내 창에서 **Claude Code 연결**과 **로그인할 때 열기**를 켤 수 있습니다. 나중에는 메뉴바 🏘 메뉴에서 바꿉니다.
+처음 실행하면 안내 창에서 **Claude Code·Codex 연결**과 **로그인할 때 열기**를 켤 수 있습니다. 나중에는 메뉴바 🏘 메뉴에서 바꿉니다.
 
 연결은 `~/.claude/settings.json`에 훅을 추가합니다. 다른 훅과 설정은 그대로 두고, 처음 한 번 `settings.json.bak-agentvillage` 백업을 남깁니다.
 훅은 입력 JSON을 `~/Library/Application Support/AgentVillage/events.jsonl`에 한 줄씩 덧붙이기만 하고, 앱이 꺼져 있어도 Claude 동작에는 영향이 없습니다.
-터미널에서는 `AgentVillage.app/Contents/MacOS/AgentVillage --install-hooks` / `--uninstall-hooks`. Homebrew로 지우면 훅도 함께 빠집니다.
+터미널에서는 `AgentVillage.app/Contents/MacOS/AgentVillage --install-hooks [claude|codex|all]` / `--uninstall-hooks`. Homebrew로 지우면 훅도 함께 빠집니다.
 
 ## 배포
 

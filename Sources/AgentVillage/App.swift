@@ -47,6 +47,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var menu: MenuBarController!
     var demo: Demo?
     var away: AwayWatcher?
+    var presence: AppPresenceWatcher?
+    var chatGuests: Bool {
+        get { UserDefaults.standard.object(forKey: "chatGuests") as? Bool ?? true }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "chatGuests")
+            if newValue { startPresence() } else { presence?.stop(); presence = nil }
+        }
+    }
+
+    func startPresence() {
+        guard presence == nil, !opts.demo else { return }
+        presence = AppPresenceWatcher { [weak self] e in self?.scene.handle(e) }
+        presence?.start()
+    }
     let onboarding = OnboardingController()
     let stripHeight: CGFloat = 150
 
@@ -85,6 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !opts.demo {
             feed = EventFeed { [weak self] e in self?.scene.handle(e) }
             feed?.start()
+            if chatGuests { startPresence() }
         }
         if opts.demo {
             demo = Demo(scene: scene)
@@ -234,11 +249,18 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         hide.target = self
         menu.addItem(hide)
 
-        let hooked = HookInstaller.isInstalled
-        let connect = NSMenuItem(title: hooked ? "Claude Code 연결됨" : "Claude Code 연결하기…", action: #selector(toggleHooks), keyEquivalent: "")
-        connect.target = self
-        connect.state = hooked ? .on : .off
-        menu.addItem(connect)
+        for t in HookTarget.allCases where t.isPresent || t.isInstalled {
+            let hooked = t.isInstalled
+            let connect = NSMenuItem(title: hooked ? "\(t.title) 연결됨" : "\(t.title) 연결하기…", action: #selector(toggleHooks(_:)), keyEquivalent: "")
+            connect.target = self
+            connect.state = hooked ? .on : .off
+            connect.representedObject = t.rawValue
+            menu.addItem(connect)
+        }
+        let guests = NSMenuItem(title: "대화 앱 손님 (Claude 앱·ChatGPT)", action: #selector(toggleGuests), keyEquivalent: "")
+        guests.target = self
+        guests.state = app.chatGuests ? .on : .off
+        menu.addItem(guests)
         let login = NSMenuItem(title: "로그인할 때 열기", action: #selector(toggleLogin), keyEquivalent: "")
         login.target = self
         login.state = LoginItem.isEnabled ? .on : .off
@@ -277,19 +299,28 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         return i
     }
 
-    @objc private func toggleHooks() {
+    @objc private func toggleGuests() { app.chatGuests.toggle() }
+    @objc private func toggleHooks(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let t = HookTarget(rawValue: raw) else { return }
         do {
-            if HookInstaller.isInstalled {
+            if t.isInstalled {
                 let a = NSAlert()
-                a.messageText = "Claude Code 연결을 끊을까요?"
-                a.informativeText = "~/.claude/settings.json 에서 마을 훅만 빼요. 다른 설정은 그대로예요."
+                a.messageText = "\(t.title) 연결을 끊을까요?"
+                a.informativeText = "\(t.displayPath) 에서 마을 훅만 빼요. 다른 설정은 그대로예요."
                 a.addButton(withTitle: "연결 끊기")
                 a.addButton(withTitle: "취소")
                 NSApp.activate(ignoringOtherApps: true)
                 guard a.runModal() == .alertFirstButtonReturn else { return }
-                try HookInstaller.uninstall()
+                try t.uninstall()
             } else {
-                try HookInstaller.install()
+                try t.install()
+                if t == .codex {
+                    let a = NSAlert()
+                    a.messageText = "Codex에서 한 번 승인해 주세요"
+                    a.informativeText = "Codex는 새 훅을 승인해야 실행해요. Codex를 열고 /hooks 에서 agent-village 훅을 승인하세요. (데스크톱 앱은 설정 > Hooks)"
+                    NSApp.activate(ignoringOtherApps: true)
+                    a.runModal()
+                }
             }
         } catch {
             let a = NSAlert(error: error)
