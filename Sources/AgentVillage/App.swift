@@ -10,7 +10,7 @@ struct LaunchOptions {
     var noHarbor = false
     var awayAfter: Double?
     var quiet = false   // 실제 이벤트를 받지 않는다 (측정용)
-    var fps = 12
+    var fps: Int?      // 지정하면 메뉴 설정 대신 이 값을 쓴다 (측정용)
     var paused = false
     var vsync = false   // 측정용: 예전처럼 화면 주사율 루프로 그린다
     var simulateAway: (Double, Double)?
@@ -29,7 +29,7 @@ struct LaunchOptions {
             case "--no-harbor": o.noHarbor = true
             case "--no-persist": o.scene.persist = false
             case "--quiet": o.quiet = true; o.noHarbor = true; o.scene.persist = false
-            case "--fps": o.fps = Int(it.next() ?? "") ?? 12
+            case "--fps": o.fps = Int(it.next() ?? "")
             case "--paused": o.paused = true
             case "--vsync": o.vsync = true
             case "--away-after": o.awayAfter = Double(it.next() ?? "")
@@ -92,7 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         skView = SKView(frame: NSRect(origin: .zero, size: frame.size))
         skView.allowsTransparency = true
         // 픽셀 마을은 초당 12장이면 충분하다. 늘 켜 두는 앱이라 전력을 아낀다.
-        skView.preferredFramesPerSecond = opts.fps
+        skView.preferredFramesPerSecond = opts.fps ?? 12
         skView.ignoresSiblingOrder = true
         panel.contentView = skView
 
@@ -106,6 +106,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: panel, queue: .main) { [weak self] _ in
             self?.updatePause()
         }
+        power = PowerWatcher { [weak self] in self?.updatePause() }
+        power?.start()
         for name in [NSWorkspace.screensDidWakeNotification, NSWorkspace.activeSpaceDidChangeNotification] {
             NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 self?.updatePause()
@@ -204,6 +206,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var shouldDraw: Bool { !opts.paused && panel.isVisible && panel.occlusionState.contains(.visible) }
 
     private var tick: Timer?
+    var power: PowerWatcher?
+
+    /// 지금 적용할 초당 장수 (움직임이 있을 때 기준)
+    var effectivePreset: FramePreset {
+        FramePreset.ecoOnBattery && PowerWatcher.onBattery ? .eco : FramePreset.saved
+    }
+    var currentFPS: Int { opts.fps ?? effectivePreset.busyFPS }
+
+    func setPreset(_ p: FramePreset) { FramePreset.saved = p; updatePause() }
+    func setEcoOnBattery(_ on: Bool) { FramePreset.ecoOnBattery = on; updatePause() }
     private var tickInterval: Double = 0
     private var oddFrame = false
 
@@ -213,7 +225,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func updatePause() {
         guard opts.snapshot == nil else { return }
         guard scene?.manualTick == true else { skView.isPaused = !shouldDraw; return }
-        let want: Double = (opts.paused || !panel.isVisible) ? 0 : (shouldDraw ? 1.0 / Double(opts.fps) : 1.0)
+        let want: Double = (opts.paused || !panel.isVisible) ? 0 : (shouldDraw ? 1.0 / Double(currentFPS) : 1.0)
         if want != tickInterval {
             tick?.invalidate()
             tick = nil
@@ -315,6 +327,27 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         if !crates.isEmpty { menu.addItem(disabled("창고: " + crates.joined(separator: " "))) }
         menu.addItem(.separator())
 
+        let frames = NSMenuItem(title: "화면 프레임: \(app.effectivePreset.title)", action: nil, keyEquivalent: "")
+        let fsub = NSMenu()
+        fsub.addItem(disabled("움직일 때 초당 장수 · 조용할 땐 절반"))
+        for p in FramePreset.allCases {
+            let i = NSMenuItem(title: "\(p.title) — \(p.detail)", action: #selector(pickPreset(_:)), keyEquivalent: "")
+            i.target = self
+            i.representedObject = p.rawValue
+            i.state = FramePreset.saved == p ? .on : .off
+            fsub.addItem(i)
+        }
+        fsub.addItem(.separator())
+        let eco = NSMenuItem(title: "배터리 사용 중엔 절전", action: #selector(toggleEcoOnBattery), keyEquivalent: "")
+        eco.target = self
+        eco.state = FramePreset.ecoOnBattery ? .on : .off
+        fsub.addItem(eco)
+        if FramePreset.ecoOnBattery && PowerWatcher.onBattery {
+            fsub.addItem(disabled("지금 배터리 사용 중이라 절전으로 그리는 중"))
+        }
+        frames.submenu = fsub
+        menu.addItem(frames)
+
         let top = NSMenuItem(title: "다른 창 위에 항상 표시", action: #selector(toggleTop), keyEquivalent: "")
         top.target = self
         top.state = app.alwaysOnTop ? .on : .off
@@ -373,6 +406,11 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         return i
     }
 
+    @objc private func pickPreset(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let p = FramePreset(rawValue: raw) else { return }
+        app.setPreset(p)
+    }
+    @objc private func toggleEcoOnBattery() { app.setEcoOnBattery(!FramePreset.ecoOnBattery) }
     @objc private func toggleGuests() { app.chatGuests.toggle() }
     @objc private func toggleHooks(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let t = HookTarget(rawValue: raw) else { return }
