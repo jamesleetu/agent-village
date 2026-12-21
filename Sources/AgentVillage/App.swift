@@ -9,6 +9,10 @@ struct LaunchOptions {
     var background = false
     var noHarbor = false
     var awayAfter: Double?
+    var quiet = false   // 실제 이벤트를 받지 않는다 (측정용)
+    var fps = 12
+    var paused = false
+    var vsync = false   // 측정용: 예전처럼 화면 주사율 루프로 그린다
     var simulateAway: (Double, Double)?
 
     static func parse(_ args: [String]) -> LaunchOptions {
@@ -24,6 +28,10 @@ struct LaunchOptions {
             case "--bg": o.background = true
             case "--no-harbor": o.noHarbor = true
             case "--no-persist": o.scene.persist = false
+            case "--quiet": o.quiet = true; o.noHarbor = true; o.scene.persist = false
+            case "--fps": o.fps = Int(it.next() ?? "") ?? 12
+            case "--paused": o.paused = true
+            case "--vsync": o.vsync = true
             case "--away-after": o.awayAfter = Double(it.next() ?? "")
             case "--simulate-away":
                 let parts = (it.next() ?? "").split(separator: ",").compactMap { Double($0) }
@@ -83,8 +91,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         skView = SKView(frame: NSRect(origin: .zero, size: frame.size))
         skView.allowsTransparency = true
-        skView.preferredFramesPerSecond = 30
-        skView.ignoresSiblingOrder = false
+        // 픽셀 마을은 초당 12장이면 충분하다. 늘 켜 두는 앱이라 전력을 아낀다.
+        skView.preferredFramesPerSecond = opts.fps
+        skView.ignoresSiblingOrder = true
         panel.contentView = skView
 
         scene = VillageScene(size: frame.size, store: store, opts: opts.scene)
@@ -93,10 +102,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.orderFrontRegardless()
         if UserDefaults.standard.bool(forKey: "hidden") { panel.orderOut(nil) }
 
+        // 마을이 가려지거나(전체 화면 앱, 화면 잠금, 다른 Space) 숨겨지면 그리기를 멈춘다
+        NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: panel, queue: .main) { [weak self] _ in
+            self?.updatePause()
+        }
+        updatePause()
+        // 화면 주사율(최대 120Hz)로 깨어나는 디스플레이 링크 대신, 멈춰 둔 뷰를 우리 타이머로 한 장씩 그린다.
+        if !opts.vsync && opts.snapshot == nil {
+            scene.manualTick = true
+            // 움직이는 게 있으면 초당 12장, 조용하면 그 절반
+            var odd = false
+            let tick = Timer(timeInterval: 1.0 / Double(opts.fps), repeats: true) { [weak self] _ in
+                guard let self, self.shouldDraw else { return }
+                odd.toggle()
+                if self.scene.busy || odd { self.skView.isPaused = false }
+            }
+            tick.tolerance = 0.02
+            RunLoop.main.add(tick, forMode: .common)
+        }
+
+        // 예전 방식(입력 통째 저장)이나 옛 경로의 훅을 새 도우미 방식으로 바꾼다. 설치된 앱에서만.
+        if !opts.demo && opts.snapshot == nil && Bundle.main.bundlePath.hasSuffix(".app") {
+            let upgraded = HookInstaller.upgradeIfNeeded()
+            if !upgraded.isEmpty { NSLog("AgentVillage: 훅 갱신 %@", upgraded.map(\.title).joined(separator: ", ")) }
+        }
+
         menu = MenuBarController(app: self)
         scene.onChange = { [weak self] in self?.menu.refreshTitle() }
 
-        if !opts.demo {
+        if !opts.demo && !opts.quiet {
             feed = EventFeed { [weak self] e in self?.scene.handle(e) }
             feed?.start()
             if chatGuests { startPresence() }
@@ -160,7 +194,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         set {
             UserDefaults.standard.set(newValue, forKey: "hidden")
             if newValue { panel.orderOut(nil) } else { panel.orderFrontRegardless() }
+            updatePause()
         }
+    }
+
+    /// 마을이 보이는가 (숨김, 전체 화면 앱, 화면 잠금, 다른 Space면 아님).
+    var shouldDraw: Bool { !opts.paused && panel.isVisible && panel.occlusionState.contains(.visible) }
+
+    func updatePause() {
+        guard opts.snapshot == nil else { return }
+        // 수동 모드에선 타이머가 한 장씩 풀어 주므로 여기선 멈추기만 한다
+        if scene?.manualTick == true { if !shouldDraw { skView.isPaused = true }; return }
+        skView.isPaused = !shouldDraw
     }
 
     func writeSnapshot(to path: String) {

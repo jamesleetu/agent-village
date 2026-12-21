@@ -25,14 +25,11 @@ enum HookTarget: String, CaseIterable {
         settingsURL.path.replacingOccurrences(of: FileManager.default.homeDirectoryForCurrentUser.path, with: "~")
     }
 
-    /// 훅 입력 JSON을 한 줄로 만들어 이벤트 파일 끝에 덧붙인다. 실패해도 에이전트를 막지 않는다.
-    /// Codex 이벤트는 어느 에이전트인지 알 수 있게 {"agent":"codex","e":…} 로 감싼다.
+    /// 앱에 들어 있는 village-hook 도우미를 부른다. 도우미가 필요한 값만 골라 이벤트 파일에 남긴다.
+    /// 앱을 지우거나 옮겨도 에이전트는 막히지 않는다 (|| true). 옮긴 경우엔 앱이 다음 실행 때 경로를 고친다.
     var command: String {
-        let head = #"d="$HOME/Library/Application Support/AgentVillage"; mkdir -p "$d"; l=$(tr -d '\n\r'); "#
-        switch self {
-        case .claude: return head + #"printf '%s\n' "$l" >> "$d/events.jsonl"; true "# + HookInstaller.mark
-        case .codex: return head + #"printf '{"agent":"codex","e":%s}\n' "$l" >> "$d/events.jsonl"; true "# + HookInstaller.mark
-        }
+        let helper = HookInstaller.helperPath.replacingOccurrences(of: "'", with: #"'\''"#)
+        return "'\(helper)' \(rawValue) 2>/dev/null || true \(HookInstaller.mark)"
     }
 
     var events: [String] {
@@ -58,12 +55,36 @@ enum HookTarget: String, CaseIterable {
         return s.contains(HookInstaller.mark)
     }
 
+    /// 설치돼 있지만 예전 방식이거나 앱 위치가 바뀐 훅인가.
+    var isOutdated: Bool {
+        guard isInstalled, let d = try? Data(contentsOf: settingsURL),
+              let root = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let hooks = root["hooks"] as? [String: Any] else { return false }
+        let ours = hooks.values.compactMap { $0 as? [[String: Any]] }.flatMap { $0 }
+            .flatMap { ($0["hooks"] as? [[String: Any]]) ?? [] }
+            .compactMap { $0["command"] as? String }
+            .filter { $0.contains(HookInstaller.mark) }
+        return ours.contains { $0 != command } || ours.count != events.count
+    }
+
     func install() throws { try HookInstaller.rewrite(self, add: true) }
     func uninstall() throws { try HookInstaller.rewrite(self, add: false) }
 }
 
 enum HookInstaller {
     static let mark = "# agent-village"
+
+    /// 이 앱과 같은 폴더의 village-hook.
+    static var helperPath: String {
+        Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("village-hook").path
+    }
+
+    /// 예전 방식(입력 통째 저장)이나 옛 경로의 훅을 새 명령으로 바꾼다. 연결돼 있던 도구만.
+    @discardableResult
+    static func upgradeIfNeeded() -> [HookTarget] {
+        guard FileManager.default.isExecutableFile(atPath: helperPath) else { return [] }
+        return HookTarget.allCases.filter { $0.isOutdated && (try? $0.install()) != nil }
+    }
 
     enum Failure: LocalizedError {
         case unreadable(String, String)

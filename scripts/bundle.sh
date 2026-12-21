@@ -20,8 +20,9 @@ fi
 APP=build/AgentVillage.app
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # 서명된 실행 파일을 제자리에서 덮어쓰면 커널이 죽이므로, 파일 하나만 지우고 새로 복사한다.
-rm -f "$APP/Contents/MacOS/AgentVillage"
+rm -f "$APP/Contents/MacOS/AgentVillage" "$APP/Contents/MacOS/village-hook"
 cp "$BIN" "$APP/Contents/MacOS/AgentVillage"
+cp "$(dirname "$BIN")/village-hook" "$APP/Contents/MacOS/village-hook"
 
 # 아이콘
 ICONSET=$(mktemp -d)/AppIcon.iconset
@@ -62,9 +63,12 @@ elif [[ $UNIVERSAL == 1 ]]; then
 else
   ID=$(echo "$IDS" | grep "5UZ38DSV47" | head -1 | awk '{print $2}' || true)
 fi
+# 안쪽 도우미를 먼저 서명하고 앱을 서명한다
 if [[ $UNIVERSAL == 1 ]]; then
+  codesign --force --options runtime --timestamp --sign "$ID" "$APP/Contents/MacOS/village-hook"
   codesign --force --options runtime --timestamp --sign "$ID" "$APP"
 else
+  codesign --force --sign "${ID:--}" "$APP/Contents/MacOS/village-hook"
   codesign --force --sign "${ID:--}" "$APP"
 fi
 codesign --verify --strict "$APP"

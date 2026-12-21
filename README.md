@@ -50,6 +50,7 @@ Codex의 `apply_patch`는 목공소, 셸은 대장간, `request_user_input`은 �
 - 가끔 비
 - 성장: 야영지 → 마을(장터) → 읍(등대) → 도시(탑) → 성곽 도시(금빛 깃발). 단계가 오르면 불꽃놀이 축제
 - 죽음·실패·손실 없음. 마을은 자라기만 합니다
+- 가볍게: 움직이는 게 있을 때만 초당 12장, 조용하면 6장을 그리고 가려지면 멈춥니다 (평소 CPU 1~2%)
 - 화면을 덮어도 클릭은 통과하고, 전체 화면 앱에선 보이지 않습니다. 메뉴에서 "다른 창 위에 항상 표시"를 끄면 바탕화면에서만 보입니다
 
 ## 설치
@@ -62,7 +63,10 @@ brew install --cask jamesleetu/tap/agent-village
 처음 실행하면 안내 창에서 **Claude Code·Codex 연결**과 **로그인할 때 열기**를 켤 수 있습니다. 나중에는 메뉴바 🏘 메뉴에서 바꿉니다.
 
 연결은 `~/.claude/settings.json`에 훅을 추가합니다. 다른 훅과 설정은 그대로 두고, 처음 한 번 `settings.json.bak-agentvillage` 백업을 남깁니다.
-훅은 입력 JSON을 `~/Library/Application Support/AgentVillage/events.jsonl`에 한 줄씩 덧붙이기만 하고, 앱이 꺼져 있어도 Claude 동작에는 영향이 없습니다.
+훅은 앱 안의 작은 도우미 `village-hook`을 부릅니다. 도우미는 이벤트 이름, 세션, 작업 폴더, 도구 이름, 요청 첫 줄(최대 120자)만 골라
+`~/Library/Application Support/AgentVillage/events.jsonl`(본인만 읽기 가능)에 한 줄로 남기고, 코드·명령 결과는 저장하지 않습니다.
+마을은 읽은 기록을 지웁니다. 앱이 꺼져 있거나 지워져도 에이전트 동작에는 영향이 없습니다.
+앱을 옮기면 다음 실행 때 훅 경로를 스스로 고칩니다.
 터미널에서는 `AgentVillage.app/Contents/MacOS/AgentVillage --install-hooks [claude|codex|all]` / `--uninstall-hooks`. Homebrew로 지우면 훅도 함께 빠집니다.
 
 ## 배포
@@ -80,4 +84,4 @@ swift build
 .build/debug/AgentVillage --demo --bg --hour 22 --month 4 --snapshot /tmp/v.png --snap-delay 8
 ```
 
-옵션: `--demo`, `--hour H`, `--month M`, `--bg`(하늘색 배경), `--snapshot 경로`, `--snap-delay 초`, `--no-harbor`, `--no-persist`, `--away-after 초`, `--simulate-away 시작,끝`(실행 뒤 초)
+옵션: `--demo`, `--hour H`, `--month M`, `--bg`(하늘색 배경), `--snapshot 경로`, `--snap-delay 초`, `--no-harbor`, `--no-persist`, `--away-after 초`, `--simulate-away 시작,끝`(실행 뒤 초), `--quiet`(실제 이벤트 무시), `--fps N`, `--vsync`, `--paused` (측정용, `AGENTVILLAGE_FPS_LOG=1`로 프레임 수 출력)

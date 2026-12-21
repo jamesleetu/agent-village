@@ -212,6 +212,10 @@ final class VillageScene: SKScene {
     let store: Store
     var opts: SceneOptions
     var onChange: (() -> Void)?
+    /// true면 한 장 그린 뒤 스스로 멈춘다 (앱 타이머가 다시 깨운다).
+    var manualTick = false
+    /// 지금 움직이는 것이 있는가 (걷는 사람, 배, 축제, 말풍선). 없으면 앱이 프레임을 줄인다.
+    private(set) var busy = true
 
     private let world = SKNode()
     private let statics = SKNode()
@@ -489,7 +493,7 @@ final class VillageScene: SKScene {
         let top: CGFloat = floor(size.height / S)
         switch season {
         case .winter:
-            let snow = makeEmitter(color: skColor(C.white), rate: W / 30, life: 6, speed: 5, size: CGSize(width: 1, height: 1), range: W)
+            let snow = makeEmitter(color: skColor(C.white), rate: W / 70, life: 6, speed: 5, size: CGSize(width: 1, height: 1), range: W)
             snow.xAcceleration = -0.3
             snow.position = CGPoint(x: W / 2, y: top)
             statics.addChild(snow)
@@ -1000,6 +1004,18 @@ final class VillageScene: SKScene {
 
     // MARK: 매 프레임
 
+    private var frames = 0
+    private var frameClock: TimeInterval = 0
+    private let countFrames = ProcessInfo.processInfo.environment["AGENTVILLAGE_FPS_LOG"] != nil
+
+    override func didFinishUpdate() {
+        if countFrames {
+            frames += 1
+            if now - frameClock >= 5 { fputs("fps=\(Double(frames) / 5) busy=\(busy)\n", stderr); frames = 0; frameClock = now }
+        }
+        if manualTick { view?.isPaused = true }
+    }
+
     override func update(_ t: TimeInterval) {
         let dt = CGFloat(lastT == 0 ? 0 : min(0.1, t - lastT))
         lastT = t
@@ -1018,8 +1034,14 @@ final class VillageScene: SKScene {
             }
         }
 
-        if let fire { fire.texture = Sprites.campfireFrames[Int(t * 7) % 3] }
-        if let water, !waterFrames.isEmpty { water.texture = waterFrames[Int(t * 1.6) % waterFrames.count] }
+        if let fire {
+            let f = Sprites.campfireFrames[Int(t * 6) % 3]
+            if fire.texture !== f { fire.texture = f }
+        }
+        if let water, !waterFrames.isEmpty {
+            let f = waterFrames[Int(t * 1.6) % waterFrames.count]
+            if water.texture !== f { water.texture = f }
+        }
 
         let atForge = villagers.values.contains { $0.state == .working(.forge) && $0.actor.arrived }
         forgeSmoke?.particleBirthRate = atForge ? 2.5 : 0
@@ -1030,6 +1052,11 @@ final class VillageScene: SKScene {
             cleanupStale()
         }
         updateUI()
+
+        let walking = villagers.values.contains { !$0.actor.arrived || !$0.apprentices.allSatisfy(\.arrived) }
+            || !porter.arrived || minstrels.contains { !$0.actor.arrived } || (elder.map { !$0.arrived } ?? false)
+        busy = walking || shipState == .arriving || shipState == .leaving || !fx.children.isEmpty
+            || !bubbles.isEmpty || villagers.values.contains { $0.state == .done && now < $0.cheerUntil }
     }
 
     private func stepVillager(_ v: Villager, _ dt: CGFloat) {

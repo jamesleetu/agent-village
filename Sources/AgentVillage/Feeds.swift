@@ -5,6 +5,8 @@ enum Paths {
         let u = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/AgentVillage", isDirectory: true)
         try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
+        // 요청 첫 줄 같은 기록이 잠시 머무는 곳이라 본인만 열 수 있게 한다
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: u.path)
         return u
     }()
     static var events: URL { base.appendingPathComponent("events.jsonl") }
@@ -64,22 +66,32 @@ final class EventFeed {
 
     func start() {
         let fm = FileManager.default
-        if let size = (try? fm.attributesOfItem(atPath: url.path))?[.size] as? UInt64 {
-            if size > 8_000_000 {
-                // 오래 쌓인 로그는 옆으로 치우고 새로 시작한다.
-                let old = url.deletingLastPathComponent().appendingPathComponent("events.old.jsonl")
-                try? fm.removeItem(at: old)
-                try? fm.moveItem(at: url, to: old)
-                offset = 0
-            } else {
-                offset = size // 지난 기록은 다시 재생하지 않는다
-            }
-        }
-        timer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in self?.poll() }
+        // 지난 기록은 다시 재생하지 않고 지운다 (예전 방식은 코드·명령 결과까지 담고 있었다).
+        let old = url.deletingLastPathComponent().appendingPathComponent("events.old.jsonl")
+        try? fm.removeItem(at: old)
+        try? fm.removeItem(at: url)
+        offset = 0
+        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.poll() }
+        timer?.tolerance = 0.2
     }
 
     private func poll() {
-        guard let fh = try? FileHandle(forReadingFrom: url) else { return }
+        read(url)
+        // 다 읽은 기록이 쌓이면 지운다. 옮긴 사이에 덧붙은 줄까지 마저 읽고 나서 지운다.
+        if offset > 256_000 {
+            let fm = FileManager.default
+            let reading = url.deletingLastPathComponent().appendingPathComponent("events.reading.jsonl")
+            try? fm.removeItem(at: reading)
+            guard (try? fm.moveItem(at: url, to: reading)) != nil else { return }
+            read(reading)
+            try? fm.removeItem(at: reading)
+            offset = 0
+            pending.removeAll()
+        }
+    }
+
+    private func read(_ file: URL) {
+        guard let fh = try? FileHandle(forReadingFrom: file) else { return }
         defer { try? fh.close() }
         guard let end = try? fh.seekToEnd() else { return }
         if end < offset { offset = 0; pending.removeAll() }
@@ -158,9 +170,24 @@ final class DownloadsWatcher {
         self.onCargo = onCargo
     }
 
+    private var source: DispatchSourceFileSystemObject?
+
     func start() {
         poll()
-        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.poll() }
+        // 폴더가 바뀔 때만 들여다본다. 다 받아질 때까지 크기를 확인하는 동안만 2초마다 다시 본다.
+        let fd = open(dir.path, O_EVTONLY)
+        if fd >= 0 {
+            let src = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: .main)
+            src.setEventHandler { [weak self] in self?.poll() }
+            src.setCancelHandler { close(fd) }
+            src.resume()
+            source = src
+        }
+        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            guard let self, self.source == nil || !self.growing.isEmpty else { return }
+            self.poll()
+        }
+        timer?.tolerance = 1
     }
 
     private static let partial: Set<String> = ["download", "crdownload", "part", "partial", "tmp", "opdownload"]

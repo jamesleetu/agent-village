@@ -33,7 +33,7 @@ struct OnboardingView: View {
             GroupBox {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("마을이 읽는 것").font(.callout.bold())
-                    Text("• Claude Code·Codex가 쓰는 도구 이름, 작업 폴더 이름, 요청의 첫 줄\n• Claude 앱·ChatGPT 앱이 켜져 있는지, 앞에 떠 있는지 (대화 내용은 보지 않아요)\n• 다운로드 폴더에 새로 생긴 파일의 이름과 크기 (내용은 열지 않아요)\n• 마지막 키보드·마우스 입력 뒤 지난 시간 (무엇을 입력했는지는 보지 않아요)\n모두 이 Mac 안에서만 쓰고 어디로도 보내지 않아요.")
+                    Text("• Claude Code·Codex가 쓰는 도구 이름, 작업 폴더 이름, 요청의 첫 줄\n• Claude 앱·ChatGPT 앱이 켜져 있는지, 앞에 떠 있는지 (대화 내용은 보지 않아요)\n• 다운로드 폴더에 새로 생긴 파일의 이름과 크기 (내용은 열지 않아요)\n• 마지막 키보드·마우스 입력 뒤 지난 시간 (무엇을 입력했는지는 보지 않아요)\n코드나 명령 결과는 저장하지 않고, 위 정보도 마을이 읽은 뒤 바로 지워요. 어디로도 보내지 않아요.")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
