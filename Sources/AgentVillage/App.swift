@@ -352,7 +352,7 @@ final class Demo {
     private unowned let scene: VillageScene
     private var timers: [Timer] = []
     private var count = 0
-    private let names = ["truloop-rn", "truloop-rn", "ferry", "truloop-rn", "sanhaeng"]
+    private let names = ["my-app", "my-app", "blog", "my-app", "pixel-game"]
     private let prompts = ["로그인 화면 버그 고쳐줘", "푸시 알림 설정 추가해 줘", "README 다듬어 줘", "테스트 실패 원인 찾아줘", "흔들다리 밸런스 조정"]
     private let tools = ["Bash", "Read", "Edit", "Grep", "WebSearch", "Write", "Bash", "Agent", "mcp__linear__get_issue", "Glob"]
     private let cargo = ["여름휴가.jpg", "회의록.pdf", "Figma.dmg", "lofi_beat.mp3", "openapi.yaml", "screen.mov", "report.xlsx"]
