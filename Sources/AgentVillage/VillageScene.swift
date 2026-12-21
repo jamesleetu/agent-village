@@ -1,0 +1,997 @@
+import SpriteKit
+
+enum Station: String {
+    case library, workshop, forge, market, square, gate
+
+    var title: String {
+        switch self {
+        case .library: "도서관"; case .workshop: "목공소"; case .forge: "대장간"
+        case .market: "장터"; case .square: "광장"; case .gate: "먼 길"
+        }
+    }
+
+    static func of(tool: String) -> Station {
+        if tool.hasPrefix("mcp__") { return .market }
+        switch tool {
+        case "Bash", "BashOutput", "KillShell", "KillBash", "Monitor": return .forge
+        case "Edit", "Write", "MultiEdit", "NotebookEdit": return .workshop
+        case "Read", "Grep", "Glob", "LS", "LSP", "Skill", "ToolSearch": return .library
+        case "WebSearch", "WebFetch": return .gate
+        default: return .square
+        }
+    }
+}
+
+enum VState: Equatable {
+    case idle, thinking, working(Station), waiting, done, away, leaving
+}
+
+/// 화면 위를 걸어 다니는 모든 사람 (에이전트, 짐꾼, 악사, 견습생).
+final class Actor {
+    let node = SKSpriteNode()
+    var textures: [Pose: SKTexture] = [:]
+    var targetX: CGFloat
+    var speed: CGFloat = 30
+
+    init(x: CGFloat, shirt: UInt32, hair: UInt32, skin: UInt32, hat: UInt32? = nil) {
+        targetX = x
+        for p in Pose.allCases { textures[p] = Sprites.villager(p, shirt: shirt, hair: hair, skin: skin, hat: hat) }
+        node.texture = textures[.stand]
+        node.size = CGSize(width: 7, height: 11)
+        node.anchorPoint = CGPoint(x: 0.5, y: 0)
+        node.position = CGPoint(x: x, y: 4)
+        node.zPosition = 20
+    }
+
+    var x: CGFloat { node.position.x }
+    var arrived: Bool { abs(targetX - x) < 0.6 }
+
+    /// 목표로 한 걸음. 걷는 중이면 true.
+    func walk(_ dt: CGFloat, _ t: TimeInterval) -> Bool {
+        let dx = targetX - x
+        guard abs(dx) >= 0.6 else { return false }
+        let step = min(abs(dx), speed * dt)
+        node.position.x += dx > 0 ? step : -step
+        node.xScale = dx > 0 ? 1 : -1
+        node.texture = textures[Int(t * 6) % 2 == 0 ? .walk1 : .walk2]
+        return true
+    }
+
+    func face(_ toX: CGFloat) { node.xScale = toX >= x ? 1 : -1 }
+}
+
+final class Villager {
+    let id: String
+    var name: String
+    let actor: Actor
+    var state: VState = .idle
+    var lastEvent = Date()
+    var lastStation: Station = .square
+    var lastTool = ""
+    var homeX: CGFloat
+    var wanderAt: TimeInterval = 0
+    var cheerUntil: TimeInterval = 0
+    var apprentices: [Actor] = []
+    let nameLabel: SKNode
+    var marker: SKNode?
+    var markerKey = ""
+
+    init(id: String, name: String, homeX: CGFloat) {
+        self.id = id
+        self.name = name
+        self.homeX = homeX
+        let h = stableHash(id + name)
+        actor = Actor(x: homeX, shirt: C.shirts[Int(h % UInt64(C.shirts.count))],
+                      hair: C.hairs[Int((h >> 8) % UInt64(C.hairs.count))],
+                      skin: C.skins[Int((h >> 16) % UInt64(C.skins.count))])
+        nameLabel = makeName(name)
+    }
+
+    var statusText: String {
+        switch state {
+        case .idle: "광장에서 쉬는 중"
+        case .thinking: "궁리하는 중"
+        case .working(let s): "\(s.title)에서 \(lastTool)"
+        case .waiting: "승인 기다리는 중"
+        case .done: "일 마침 — 확인해 주세요"
+        case .away: "먼 길에서 \(lastTool)"
+        case .leaving: "집으로 돌아가는 중"
+        }
+    }
+}
+
+func makeName(_ text: String) -> SKNode {
+    let n = SKNode()
+    let shadow = SKLabelNode(text: text)
+    shadow.fontName = "AppleSDGothicNeo-Bold"; shadow.fontSize = 10; shadow.fontColor = SKColor(white: 0, alpha: 0.7)
+    shadow.position = CGPoint(x: 1, y: -1)
+    let label = SKLabelNode(text: text)
+    label.fontName = "AppleSDGothicNeo-Bold"; label.fontSize = 10; label.fontColor = SKColor(white: 1, alpha: 0.95)
+    n.addChild(shadow); n.addChild(label)
+    return n
+}
+
+func makePill(_ text: String, bg: SKColor, fg: SKColor = .white, size: CGFloat = 11) -> SKNode {
+    let label = SKLabelNode(text: text)
+    label.fontName = "AppleSDGothicNeo-Bold"; label.fontSize = size; label.fontColor = fg
+    label.verticalAlignmentMode = .center; label.horizontalAlignmentMode = .center
+    let w = label.frame.width + 12, h = size + 7
+    let shape = SKShapeNode(rectOf: CGSize(width: w, height: h), cornerRadius: h / 2)
+    shape.fillColor = bg; shape.strokeColor = .clear
+    let n = SKNode()
+    n.addChild(shape); n.addChild(label)
+    return n
+}
+
+final class Bubble {
+    let node: SKNode
+    weak var anchor: SKNode?
+    var fixed: CGPoint?
+    var lift: CGFloat
+    var expires: TimeInterval
+    init(node: SKNode, anchor: SKNode?, fixed: CGPoint?, lift: CGFloat, expires: TimeInterval) {
+        self.node = node; self.anchor = anchor; self.fixed = fixed; self.lift = lift; self.expires = expires
+    }
+}
+
+struct SceneOptions {
+    var hour: Double?
+    var month: Int?
+    var persist = true
+}
+
+final class VillageScene: SKScene {
+    let S: CGFloat = 3
+    let store: Store
+    var opts: SceneOptions
+    var onChange: (() -> Void)?
+
+    private let world = SKNode()
+    private let statics = SKNode()
+    private let actors = SKNode()
+    private let fx = SKNode()
+    private let ui = SKNode()
+
+    private(set) var W: CGFloat = 400
+    private var squareX: CGFloat = 0
+    private var stationX: [Station: CGFloat] = [:]
+    private var houseXs: [CGFloat] = []
+    private var waterFrom: CGFloat = 0
+    private var pierEnd: CGFloat = 0
+    private var dockX: CGFloat = 0
+    private var warehouseDoor: CGFloat = 0
+
+    private(set) var villagers: [String: Villager] = [:]
+    private var order: [String] = []
+
+    private var fire: SKSpriteNode?
+    private var water: SKSpriteNode?
+    private var waterFrames: [SKTexture] = []
+    private var lights: [SKSpriteNode] = []
+    private var forgeGlow: SKSpriteNode?
+    private var forgeSmoke: SKEmitterNode?
+    private var stars: [SKSpriteNode] = []
+    private var rain: SKEmitterNode?
+    private var rainUntil = Date.distantPast
+    private var nextWeatherRoll = Date()
+    private let crateStack = SKNode()
+
+    private enum ShipState { case away, arriving, docked, leaving }
+    private let ship = SKSpriteNode(texture: Sprites.ship())
+    private var shipState = ShipState.away
+    private var manifest: [Cargo] = []
+    private var cargoQueue: [Cargo] = []
+    private var porter: Actor!
+    private var porterCarry: Cargo?
+    private let carried = SKSpriteNode()
+    private var minstrels: [(actor: Actor, playUntil: TimeInterval, leaving: Bool, notes: SKEmitterNode)] = []
+
+    private var bubbles: [Bubble] = []
+    private var lastT: TimeInterval = 0
+    private var now: TimeInterval = 0
+    private var envClock: TimeInterval = -10
+    private var builtSeason: Season?
+    private var builtStage = -1
+
+    init(size: CGSize, store: Store, opts: SceneOptions) {
+        self.store = store
+        self.opts = opts
+        super.init(size: size)
+        backgroundColor = .clear
+        scaleMode = .resizeFill
+        world.setScale(S)
+        addChild(world)
+        addChild(ui)
+        ui.zPosition = 100
+        world.addChild(statics)
+        world.addChild(actors)
+        world.addChild(fx)
+        actors.zPosition = 20
+        fx.zPosition = 40
+        ship.anchorPoint = CGPoint(x: 0.5, y: 0)
+        ship.zPosition = 5
+        ship.isHidden = true
+        world.addChild(ship)
+        carried.anchorPoint = CGPoint(x: 0.5, y: 0)
+        carried.position = CGPoint(x: 0, y: 11)
+        carried.size = CGSize(width: 4, height: 4)
+        carried.isHidden = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    // MARK: 시간과 계절
+
+    var hour: Double {
+        if let h = opts.hour { return h }
+        let c = Calendar.current.dateComponents([.hour, .minute], from: Date())
+        return Double(c.hour ?? 12) + Double(c.minute ?? 0) / 60
+    }
+    var season: Season { Season.of(month: opts.month ?? Calendar.current.component(.month, from: Date())) }
+
+    /// 0 = 한낮, 1 = 한밤.
+    var darkness: CGFloat {
+        let h = hour
+        switch h {
+        case 7..<17: return 0
+        case 17..<19: return CGFloat((h - 17) / 2)
+        case 5..<7: return CGFloat(1 - (h - 5) / 2)
+        default: return 1
+        }
+    }
+
+    // MARK: 배치
+
+    override func didChangeSize(_ oldSize: CGSize) {
+        guard size.width > 10 else { return }
+        layoutWorld()
+    }
+
+    func layoutWorld() {
+        W = floor(size.width / S)
+        let stage = store.s.stage
+        let season = self.season
+        let winter = season == .winter
+        builtSeason = season
+        builtStage = stage
+        statics.removeAllChildren()
+        lights.removeAll()
+        stars.removeAll()
+        forgeGlow = nil
+        forgeSmoke = nil
+        rain = nil
+
+        waterFrom = W - 62
+        squareX = floor(W * 0.56)
+        let libraryX = floor(W * 0.36), workshopX = floor(W * 0.46), forgeX = floor(W * 0.70)
+        let marketX = squareX + 30
+        let warehouseX = waterFrom - 22
+        warehouseDoor = warehouseX
+        pierEnd = waterFrom + 32
+        dockX = pierEnd + 9
+
+        var occupied: [ClosedRange<CGFloat>] = []
+        func place(_ tex: SKTexture, x: CGFloat, y: CGFloat = 4, z: CGFloat = 2, light: SKTexture? = nil) -> SKSpriteNode {
+            let s = SKSpriteNode(texture: tex)
+            s.anchorPoint = CGPoint(x: 0.5, y: 0)
+            s.position = CGPoint(x: x, y: y)
+            s.zPosition = z
+            statics.addChild(s)
+            if let light {
+                let l = SKSpriteNode(texture: light)
+                l.anchorPoint = s.anchorPoint
+                l.zPosition = 0.1
+                l.userData = ["light": true]
+                l.alpha = 0
+                s.addChild(l)
+                lights.append(l)
+            }
+            occupied.append((x - tex.size().width / 2 - 2)...(x + tex.size().width / 2 + 2))
+            return s
+        }
+
+        // 땅과 물
+        let plaza = Int(squareX - 24)...Int(squareX + 24)
+        let ground = SKSpriteNode(texture: Sprites.ground(width: Int(W), season: season, plaza: plaza, waterFrom: Int(waterFrom)))
+        ground.anchorPoint = .zero
+        ground.zPosition = -10
+        statics.addChild(ground)
+        waterFrames = (0..<3).map { Sprites.water(width: Int(W - waterFrom), frame: $0) }
+        let w = SKSpriteNode(texture: waterFrames[0])
+        w.anchorPoint = .zero
+        w.position = CGPoint(x: waterFrom, y: 0)
+        w.zPosition = 6
+        statics.addChild(w)
+        water = w
+        let pier = SKSpriteNode(texture: Sprites.pier(width: Int(pierEnd - waterFrom + 2)))
+        pier.anchorPoint = .zero
+        pier.position = CGPoint(x: waterFrom - 2, y: -1)
+        pier.zPosition = 7
+        statics.addChild(pier)
+        occupied.append(waterFrom - 4...W)
+
+        // 마을 입구
+        _ = place(Sprites.gate(), x: 5)
+
+        // 집
+        let houseCount = [2, 3, 5, 7, 9][min(stage, 4)]
+        let roofs = [C.roofRed, C.roofGreen, C.roofBlue, C.roofDark]
+        houseXs = (0..<houseCount).map { 22 + CGFloat($0) * 16 }
+        for (i, hx) in houseXs.enumerated() {
+            let (t, l) = Sprites.house(roof: roofs[i % roofs.count], winter: winter)
+            _ = place(t, x: hx, light: l)
+        }
+
+        // 일터
+        let (lt, ll) = Sprites.library(winter: winter)
+        _ = place(lt, x: libraryX, light: ll)
+        let (wt, wl) = Sprites.workshop(winter: winter)
+        _ = place(wt, x: workshopX, light: wl)
+        let (ft, fl) = Sprites.forge(winter: winter)
+        let forge = place(ft, x: forgeX, light: fl)
+        forgeGlow = lights.last
+        _ = forge
+        let smoke = makeEmitter(color: SKColor(white: 0.75, alpha: 1), rate: 0, life: 3.5, speed: 3, size: CGSize(width: 2, height: 2), range: 0.5)
+        smoke.emissionAngle = .pi / 2
+        smoke.emissionAngleRange = 0.4
+        smoke.particleAlphaSpeed = -0.25
+        smoke.xAcceleration = -0.6
+        smoke.position = CGPoint(x: forgeX + 1, y: 4 + 13)
+        smoke.zPosition = 3
+        statics.addChild(smoke)
+        forgeSmoke = smoke
+
+        let fireNode = place(Sprites.campfire(0), x: squareX, z: 3)
+        fireNode.userData = ["light": true]
+        fire = fireNode
+
+        _ = place(Sprites.warehouse(winter: winter), x: warehouseX)
+        crateStack.removeFromParent()
+        crateStack.position = CGPoint(x: warehouseX - 12, y: 4)
+        crateStack.zPosition = 4
+        statics.addChild(crateStack)
+        occupied.append((warehouseX - 18)...(warehouseX - 7))
+        rebuildCrates()
+
+        if stage >= 1 { _ = place(Sprites.market(), x: marketX) }
+        if stage >= 2 {
+            let (t, l) = Sprites.lighthouse()
+            _ = place(t, x: waterFrom - 7, light: l)
+        }
+        if stage >= 3 {
+            let (t, l) = Sprites.tower(banner: stage >= 4 ? 0xd4af37 : C.roofRed, winter: winter)
+            _ = place(t, x: floor(W * 0.80), light: l)
+        }
+
+        stationX = [
+            .library: libraryX, .workshop: workshopX + 6, .forge: forgeX + 3,
+            .market: stage >= 1 ? marketX : squareX + 12, .square: squareX, .gate: -14,
+        ]
+
+        // 빈자리에 나무
+        var x: CGFloat = 12
+        while x < waterFrom - 6 {
+            let r = stableHash("tree\(Int(x))")
+            let span = (x - 6)...(x + 6)
+            let plazaRange = (squareX - 26)...(squareX + 26)
+            let free = !occupied.contains { $0.overlaps(span) } && !plazaRange.overlaps(span)
+            if free && r % 3 != 0 {
+                let tex = r % 2 == 0 ? Sprites.pine(winter: winter, seed: r) : Sprites.oak(season: season, seed: r)
+                let t = SKSpriteNode(texture: tex)
+                t.anchorPoint = CGPoint(x: 0.5, y: 0)
+                t.position = CGPoint(x: x, y: 3)
+                t.zPosition = 1
+                statics.addChild(t)
+                occupied.append(span)
+            }
+            x += 7 + CGFloat(r % 5)
+        }
+
+        // 별
+        for i in 0..<18 {
+            let r = stableHash("star\(i)")
+            let s = SKSpriteNode(texture: Sprites.dot)
+            s.size = CGSize(width: 1, height: 1)
+            s.position = CGPoint(x: CGFloat(r % UInt64(max(W, 1))), y: 24 + CGFloat((r >> 12) % UInt64(max(4, size.height / S - 26))))
+            s.userData = ["light": true]
+            s.color = skColor(0xfff6d5)
+            s.colorBlendFactor = 1
+            s.alpha = 0
+            s.zPosition = -20
+            statics.addChild(s)
+            stars.append(s)
+        }
+
+        // 계절 날씨
+        let top: CGFloat = floor(size.height / S)
+        switch season {
+        case .winter:
+            let snow = makeEmitter(color: skColor(C.white), rate: W / 30, life: 6, speed: 5, size: CGSize(width: 1, height: 1), range: W)
+            snow.xAcceleration = -0.3
+            snow.position = CGPoint(x: W / 2, y: top)
+            statics.addChild(snow)
+        case .spring:
+            let petals = makeEmitter(color: skColor(0xf5b7c8), rate: W / 160, life: 9, speed: 3, size: CGSize(width: 1, height: 1), range: W)
+            petals.xAcceleration = -0.8
+            petals.position = CGPoint(x: W / 2, y: top)
+            statics.addChild(petals)
+        case .autumn:
+            let leaves = makeEmitter(color: skColor(0xd9822b), rate: W / 160, life: 8, speed: 3.5, size: CGSize(width: 1, height: 1), range: W)
+            leaves.xAcceleration = -1
+            leaves.position = CGPoint(x: W / 2, y: top)
+            statics.addChild(leaves)
+        case .summer:
+            break
+        }
+
+        // 걷던 사람들은 새 자리로
+        for v in villagers.values {
+            v.homeX = houseXs[abs(order.firstIndex(of: v.id) ?? 0) % max(houseXs.count, 1)]
+            retarget(v)
+        }
+        if porter == nil {
+            porter = Actor(x: warehouseDoor, shirt: 0x5d4e37, hair: C.hairs[1], skin: C.skins[2], hat: 0x34495e)
+            porter.speed = 22
+            porter.node.addChild(carried)
+            actors.addChild(porter.node)
+        }
+        porter.targetX = warehouseDoor
+        porter.node.position.x = min(porter.x, pierEnd)
+        if shipState == .docked { ship.position.x = dockX }
+        ship.position.y = 2
+        envClock = -10
+    }
+
+    private func makeEmitter(color: SKColor, rate: CGFloat, life: CGFloat, speed: CGFloat, size: CGSize, range: CGFloat) -> SKEmitterNode {
+        let e = SKEmitterNode()
+        e.particleTexture = Sprites.dot
+        e.particleBirthRate = rate
+        e.particleLifetime = life
+        e.particleLifetimeRange = life * 0.3
+        e.particleSpeed = speed
+        e.particleSpeedRange = speed * 0.4
+        e.emissionAngle = -.pi / 2
+        e.emissionAngleRange = 0.25
+        e.particlePositionRange = CGVector(dx: range, dy: 0)
+        e.particleSize = size
+        e.particleColor = color
+        e.particleColorBlendFactor = 1
+        e.particleAlpha = 0.95
+        e.zPosition = 30
+        e.userData = ["light": true]
+        return e
+    }
+
+    // MARK: 에이전트 이벤트
+
+    func handle(_ e: HookEvent) {
+        if e.name == "SessionEnd" {
+            if let v = villagers[e.session] { setState(v, .leaving) }
+            return
+        }
+        let v = ensureVillager(e)
+        v.lastEvent = Date()
+        switch e.name {
+        case "SessionStart":
+            break
+        case "UserPromptSubmit":
+            setState(v, .thinking)
+        case "PreToolUse":
+            v.lastTool = e.tool
+            gain(1)
+            store.s.tools += 1
+            if e.tool == "Task" || e.tool == "Agent" { addApprentice(v) }
+            let st = Station.of(tool: e.tool)
+            v.lastStation = st
+            setState(v, st == .gate ? .away : .working(st))
+        case "PostToolUse", "PostToolUseFailure":
+            if e.tool == "Task" || e.tool == "Agent" { removeApprentice(v) }
+            if v.state == .waiting || v.state == .away { setState(v, .working(v.lastStation == .gate ? .square : v.lastStation)) }
+        case "PermissionRequest":
+            setState(v, .waiting)
+        case "Notification":
+            let m = e.message.lowercased()
+            if m.contains("permission") || m.contains("approve") || m.contains("권한") || m.contains("승인") { setState(v, .waiting) }
+        case "Stop":
+            v.apprentices.forEach { $0.node.removeFromParent() }
+            v.apprentices.removeAll()
+            store.s.turns += 1
+            gain(5)
+            setState(v, .done)
+            v.cheerUntil = now + 3
+            confetti(at: CGPoint(x: v.actor.x, y: 16))
+        case "SubagentStop":
+            removeApprentice(v)
+        default:
+            break
+        }
+        onChange?()
+    }
+
+    private func ensureVillager(_ e: HookEvent) -> Villager {
+        if let v = villagers[e.session] {
+            if !e.cwd.isEmpty { v.name = projectName(e.cwd) }
+            return v
+        }
+        let idx = order.count
+        order.append(e.session)
+        let home = houseXs.isEmpty ? 20 : houseXs[idx % houseXs.count]
+        let v = Villager(id: e.session, name: projectName(e.cwd), homeX: home)
+        v.actor.node.alpha = 0
+        v.actor.node.run(.fadeIn(withDuration: 0.6))
+        actors.addChild(v.actor.node)
+        ui.addChild(v.nameLabel)
+        villagers[e.session] = v
+        store.s.sessions += 1
+        say("\(v.name) 주민이 나왔어요", over: v.actor.node, lift: 26)
+        return v
+    }
+
+    private func projectName(_ cwd: String) -> String {
+        let n = (cwd as NSString).lastPathComponent
+        return n.isEmpty ? "이름 없는 주민" : n
+    }
+
+    private func setState(_ v: Villager, _ s: VState) {
+        v.state = s
+        retarget(v)
+    }
+
+    private func slotOffset(_ v: Villager, at station: Station) -> CGFloat {
+        let same = order.compactMap { villagers[$0] }.filter { $0.state == v.state && $0.lastStation == station }
+        let i = same.firstIndex { $0 === v } ?? 0
+        if i == 0 { return 0 }
+        return CGFloat((i + 1) / 2) * 6 * (i % 2 == 0 ? -1 : 1)
+    }
+
+    private func retarget(_ v: Villager) {
+        let a = v.actor
+        switch v.state {
+        case .working(let st):
+            a.targetX = (stationX[st] ?? squareX) + slotOffset(v, at: st)
+            if st == .square { a.targetX = squareX + 10 + slotOffset(v, at: st) }
+        case .away:
+            a.targetX = -14
+        case .leaving:
+            a.targetX = v.homeX
+        case .thinking, .done, .waiting:
+            if case .waiting = v.state, v.lastStation != .gate, v.lastStation != .square { return }
+            let i = CGFloat(order.firstIndex(of: v.id) ?? 0)
+            a.targetX = squareX + (i.truncatingRemainder(dividingBy: 2) == 0 ? -1 : 1) * (9 + i * 3)
+        case .idle:
+            a.targetX = squareX + CGFloat.random(in: -22...22)
+        }
+    }
+
+    private func addApprentice(_ v: Villager) {
+        let a = Actor(x: v.actor.x, shirt: darken(0x9fc5e8, 0.9), hair: C.hairs[2], skin: C.skins[3])
+        a.node.setScale(0.7)
+        a.speed = 34
+        actors.addChild(a.node)
+        v.apprentices.append(a)
+    }
+
+    private func removeApprentice(_ v: Villager) {
+        guard let a = v.apprentices.popLast() else { return }
+        a.node.run(.sequence([.fadeOut(withDuration: 0.4), .removeFromParent()]))
+    }
+
+    private func gain(_ n: Int) {
+        store.s.xp += n
+        let st = store.computedStage
+        if st > store.s.stage {
+            store.s.stage = st
+            store.save()
+            layoutWorld()
+            festival("마을이 '\(Store.stageNames[st])'(으)로 자랐어요! 🎉")
+        }
+    }
+
+    // MARK: 다운로드 항구
+
+    func receive(_ c: Cargo) {
+        store.s.downloads += 1
+        gain(3)
+        if shipState == .arriving || shipState == .docked {
+            manifest.append(c)
+        } else {
+            cargoQueue.append(c)
+        }
+        onChange?()
+    }
+
+    private func stepHarbor(_ dt: CGFloat) {
+        switch shipState {
+        case .away:
+            guard !cargoQueue.isEmpty else { break }
+            manifest = Array(cargoQueue.prefix(4))
+            cargoQueue.removeFirst(manifest.count)
+            ship.position = CGPoint(x: W + 12, y: 2)
+            ship.isHidden = false
+            shipState = .arriving
+            let first = manifest[0]
+            let more = manifest.count > 1 ? " 외 \(manifest.count - 1)개" : ""
+            say("\(first.kind.icon) \(first.kind.title) 입항: \(short(first.name))\(more)", over: ship, lift: 50, secs: 6)
+        case .arriving:
+            ship.position.x = max(dockX, ship.position.x - 10 * dt)
+            ship.position.y = 2 + (Int(now * 1.5) % 2 == 0 ? 0 : -0.0)
+            if ship.position.x <= dockX { shipState = .docked; porter.targetX = pierEnd - 2 }
+        case .docked:
+            if manifest.isEmpty && porterCarry == nil && porter.arrived && abs(porter.x - warehouseDoor) < 1 {
+                shipState = .leaving
+            }
+        case .leaving:
+            ship.position.x += 10 * dt
+            if ship.position.x > W + 14 { ship.isHidden = true; shipState = .away }
+        }
+
+        let walking = porter.walk(dt, now)
+        if !walking {
+            if abs(porter.x - (pierEnd - 2)) < 1 && shipState == .docked {
+                if let c = manifest.first {
+                    manifest.removeFirst()
+                    if c.kind == .audio {
+                        spawnMinstrel()
+                        say("🎵 악사가 내렸어요", over: porter.node, lift: 26)
+                    } else {
+                        porterCarry = c
+                        carried.texture = Sprites.crate(c.kind.color)
+                        carried.isHidden = false
+                        porter.targetX = warehouseDoor
+                    }
+                } else {
+                    porter.targetX = warehouseDoor
+                }
+            } else if abs(porter.x - warehouseDoor) < 1 {
+                if let c = porterCarry {
+                    store.s.crates[c.kind.rawValue, default: 0] += 1
+                    porterCarry = nil
+                    carried.isHidden = true
+                    rebuildCrates()
+                    if shipState == .docked && !manifest.isEmpty { porter.targetX = pierEnd - 2 }
+                } else if shipState == .docked && !manifest.isEmpty {
+                    porter.targetX = pierEnd - 2
+                }
+                porter.node.texture = porter.textures[.stand]
+            } else {
+                porter.node.texture = porter.textures[.stand]
+            }
+        }
+    }
+
+    private func rebuildCrates() {
+        crateStack.removeAllChildren()
+        var colors: [UInt32] = []
+        for k in CargoKind.allCases where k != .audio {
+            colors += Array(repeating: k.color, count: min(store.s.crates[k.rawValue] ?? 0, 3))
+        }
+        let slots: [(CGFloat, CGFloat)] = [(0, 0), (4, 0), (8, 0), (2, 4), (6, 4), (4, 8)]
+        for (i, c) in colors.prefix(slots.count).enumerated() {
+            let s = SKSpriteNode(texture: Sprites.crate(c))
+            s.anchorPoint = .zero
+            s.position = CGPoint(x: slots[i].0, y: slots[i].1)
+            crateStack.addChild(s)
+        }
+    }
+
+    private func spawnMinstrel() {
+        let a = Actor(x: pierEnd - 2, shirt: 0x8e44ad, hair: C.hairs[4], skin: C.skins[0], hat: 0xc0392b)
+        a.speed = 20
+        a.targetX = squareX - 16
+        actors.addChild(a.node)
+        let notes = SKEmitterNode()
+        notes.particleTexture = Sprites.note
+        notes.particleBirthRate = 0
+        notes.particleLifetime = 2.5
+        notes.particleSpeed = 4
+        notes.emissionAngle = .pi / 2
+        notes.emissionAngleRange = 0.8
+        notes.particleAlphaSpeed = -0.4
+        notes.particleColor = skColor(0x2c3e50)
+        notes.particleColorBlendFactor = 1
+        notes.particleSize = CGSize(width: 3, height: 4)
+        notes.position = CGPoint(x: 0, y: 11)
+        notes.userData = ["light": true]
+        a.node.addChild(notes)
+        minstrels.append((a, 0, false, notes))
+    }
+
+    private func stepMinstrels(_ dt: CGFloat) {
+        for i in minstrels.indices.reversed() {
+            let m = minstrels[i]
+            if m.actor.walk(dt, now) { continue }
+            if m.leaving {
+                m.actor.node.removeFromParent()
+                minstrels.remove(at: i)
+            } else if m.playUntil == 0 {
+                minstrels[i].playUntil = now + 30
+                m.notes.particleBirthRate = 1.2
+                m.actor.face(squareX)
+                say("♪ 광장 공연 중", over: m.actor.node, lift: 26)
+            } else if now > m.playUntil {
+                m.notes.particleBirthRate = 0
+                minstrels[i].leaving = true
+                m.actor.targetX = -14
+            } else {
+                m.actor.node.texture = m.actor.textures[.play]
+                m.actor.node.position.y = 4 + (Int(now * 2) % 2 == 0 ? 0 : 1)
+            }
+        }
+    }
+
+    // MARK: 말풍선과 축제
+
+    func say(_ text: String, over anchor: SKNode?, at fixed: CGPoint? = nil, lift: CGFloat = 20, secs: TimeInterval = 4) {
+        let n = makePill(text, bg: SKColor(white: 0.08, alpha: 0.78))
+        n.alpha = 0
+        n.run(.fadeIn(withDuration: 0.2))
+        ui.addChild(n)
+        bubbles.append(Bubble(node: n, anchor: anchor, fixed: fixed, lift: lift, expires: now + secs))
+    }
+
+    func festival(_ text: String) {
+        say(text, over: fire, lift: 40, secs: 7)
+        for i in 0..<8 {
+            let wait = SKAction.wait(forDuration: Double(i) * 0.55)
+            let burst = SKAction.run { [weak self] in
+                guard let self else { return }
+                let x = self.squareX + CGFloat.random(in: -40...40)
+                self.firework(at: CGPoint(x: x, y: CGFloat.random(in: 22...30)))
+            }
+            fx.run(.sequence([wait, burst]))
+        }
+    }
+
+    private func firework(at p: CGPoint) {
+        let colors: [UInt32] = [0xff5e5e, 0xffd166, 0x06d6a0, 0x4cc9f0, 0xf72585]
+        let e = SKEmitterNode()
+        e.particleTexture = Sprites.dot
+        e.particleBirthRate = 400
+        e.numParticlesToEmit = 40
+        e.particleLifetime = 1.3
+        e.particleSpeed = 14
+        e.particleSpeedRange = 5
+        e.emissionAngleRange = .pi * 2
+        e.yAcceleration = -8
+        e.particleAlphaSpeed = -0.7
+        e.particleSize = CGSize(width: 1, height: 1)
+        e.particleColor = skColor(colors.randomElement()!)
+        e.particleColorBlendFactor = 1
+        e.position = p
+        e.userData = ["light": true]
+        fx.addChild(e)
+        e.run(.sequence([.wait(forDuration: 2), .removeFromParent()]))
+    }
+
+    private func confetti(at p: CGPoint) {
+        let e = SKEmitterNode()
+        e.particleTexture = Sprites.dot
+        e.particleBirthRate = 200
+        e.numParticlesToEmit = 18
+        e.particleLifetime = 1
+        e.particleSpeed = 10
+        e.emissionAngle = .pi / 2
+        e.emissionAngleRange = 1.4
+        e.yAcceleration = -14
+        e.particleSize = CGSize(width: 1, height: 1)
+        e.particleColorSequence = SKKeyframeSequence(
+            keyframeValues: [skColor(0xffd166), skColor(0x06d6a0), skColor(0xf72585)], times: [0, 0.5, 1])
+        e.particleColorBlendFactor = 1
+        e.position = p
+        e.userData = ["light": true]
+        fx.addChild(e)
+        e.run(.sequence([.wait(forDuration: 1.5), .removeFromParent()]))
+    }
+
+    private func short(_ s: String) -> String { s.count > 22 ? String(s.prefix(20)) + "…" : s }
+
+    // MARK: 매 프레임
+
+    override func update(_ t: TimeInterval) {
+        let dt = CGFloat(lastT == 0 ? 0 : min(0.1, t - lastT))
+        lastT = t
+        now = t
+
+        for v in villagers.values { stepVillager(v, dt) }
+        stepHarbor(dt)
+        stepMinstrels(dt)
+
+        if let fire { fire.texture = Sprites.campfireFrames[Int(t * 7) % 3] }
+        if let water, !waterFrames.isEmpty { water.texture = waterFrames[Int(t * 1.6) % waterFrames.count] }
+
+        let atForge = villagers.values.contains { $0.state == .working(.forge) && $0.actor.arrived }
+        forgeSmoke?.particleBirthRate = atForge ? 2.5 : 0
+
+        if t - envClock > 2 {
+            envClock = t
+            updateEnvironment(atForge: atForge)
+            cleanupStale()
+        }
+        updateUI()
+    }
+
+    private func stepVillager(_ v: Villager, _ dt: CGFloat) {
+        let a = v.actor
+        // 견습생은 스승을 졸졸 따라다닌다
+        for (i, ap) in v.apprentices.enumerated() {
+            ap.targetX = a.x - a.node.xScale * CGFloat(6 + i * 5)
+            if !ap.walk(dt * 1.0, now) {
+                ap.node.texture = ap.textures[Int(now * 3 + Double(i)) % 2 == 0 ? .workA : .stand]
+                ap.node.xScale = a.node.xScale * 0.7
+            } else {
+                ap.node.xScale *= 0.7
+            }
+        }
+
+        if a.walk(dt, now) {
+            a.node.position.y = 4
+            return
+        }
+        a.node.position.y = 4
+        switch v.state {
+        case .working(let st):
+            if st == .forge { a.face(a.x + 5) } else if st == .library || st == .workshop { a.face(stationX[st]! - 3) }
+            a.node.texture = a.textures[Int(now * 3.3) % 2 == 0 ? .workA : .workB]
+        case .waiting:
+            a.node.texture = a.textures[.raise]
+        case .done:
+            if now < v.cheerUntil {
+                a.node.texture = a.textures[.cheer]
+                a.node.position.y = 4 + abs(CGFloat(sin(now * 9))) * 3
+            } else {
+                a.node.texture = a.textures[.stand]
+                a.face(squareX)
+            }
+        case .thinking:
+            a.node.texture = a.textures[.stand]
+            a.face(squareX)
+        case .idle:
+            a.node.texture = a.textures[.stand]
+            if now > v.wanderAt {
+                v.wanderAt = now + Double.random(in: 4...10)
+                a.targetX = squareX + CGFloat.random(in: -24...24)
+            }
+        case .away:
+            break
+        case .leaving:
+            remove(v)
+        }
+    }
+
+    private func remove(_ v: Villager) {
+        villagers[v.id] = nil
+        order.removeAll { $0 == v.id }
+        v.apprentices.forEach { $0.node.removeFromParent() }
+        v.actor.node.run(.sequence([.fadeOut(withDuration: 0.6), .removeFromParent()]))
+        v.nameLabel.removeFromParent()
+        v.marker?.removeFromParent()
+        onChange?()
+    }
+
+    private func cleanupStale() {
+        let d = Date()
+        for v in villagers.values where v.state != .leaving {
+            let age = d.timeIntervalSince(v.lastEvent)
+            let limit: TimeInterval = (v.state == .done || v.state == .waiting) ? 4 * 3600 : 45 * 60
+            if age > limit { setState(v, .leaving) }
+        }
+    }
+
+    private func updateEnvironment(atForge: Bool) {
+        if builtSeason != season { layoutWorld() }
+        let d = darkness
+        let tint = SKColor(red: 0.12, green: 0.14, blue: 0.38, alpha: 1)
+        func walk(_ n: SKNode) {
+            if let s = n as? SKSpriteNode, s.userData?["light"] == nil {
+                s.color = tint
+                s.colorBlendFactor = d * 0.55
+            }
+            if n.userData?["light"] != nil { return }
+            for c in n.children { walk(c) }
+        }
+        walk(world)
+        for l in lights { l.alpha = d > 0.3 ? 1 : 0 }
+        forgeGlow?.alpha = (d > 0.3 || atForge) ? 1 : 0
+        for (i, s) in stars.enumerated() { s.alpha = d * (i % 3 == 0 ? 0.6 : 1) }
+
+        // 비 (겨울엔 눈이 대신 온다)
+        let date = Date()
+        if season != .winter {
+            if date > nextWeatherRoll {
+                nextWeatherRoll = date.addingTimeInterval(20 * 60)
+                if Double.random(in: 0..<1) < 0.12 { rainUntil = date.addingTimeInterval(10 * 60) }
+            }
+            let raining = date < rainUntil
+            if raining && rain == nil {
+                let r = makeEmitter(color: skColor(0x9cc3e6), rate: W / 6, life: 1.6, speed: 22, size: CGSize(width: 1, height: 2), range: W)
+                r.emissionAngleRange = 0.05
+                r.position = CGPoint(x: W / 2, y: floor(size.height / S))
+                statics.addChild(r)
+                rain = r
+            } else if !raining, let r = rain {
+                r.removeFromParent()
+                rain = nil
+            }
+        }
+    }
+
+    private func updateUI() {
+        // 가까이 붙은 주민은 이름표를 한 칸씩 올려 겹치지 않게 한다
+        var lastX: CGFloat = -1000, level: CGFloat = 0
+        var raise: [String: CGFloat] = [:]
+        for v in villagers.values.sorted(by: { $0.actor.x < $1.actor.x }) {
+            let x = v.actor.x * S
+            level = (x - lastX < 70) ? level + 1 : 0
+            if level > 2 { level = 0 }
+            raise[v.id] = level * 30
+            lastX = x
+        }
+        for v in villagers.values {
+            let a = v.actor
+            let visible = a.x > -2 && a.x < W
+            let base = CGPoint(x: a.x * S, y: (a.node.position.y + 11) * S + 4 + (raise[v.id] ?? 0))
+            v.nameLabel.position = base
+            v.nameLabel.isHidden = !visible
+
+            let key: String
+            switch v.state {
+            case .waiting: key = "wait"
+            case .done: key = "done"
+            case .thinking: key = "think"
+            default: key = ""
+            }
+            if key != v.markerKey {
+                v.marker?.removeFromParent()
+                v.marker = nil
+                v.markerKey = key
+                switch key {
+                case "wait": v.marker = makePill("🙋 승인 필요", bg: skColor(0xf39c12, 0.92), fg: .black, size: 10)
+                case "done": v.marker = makePill("✅ 완료", bg: skColor(0x27ae60, 0.9), size: 10)
+                case "think": v.marker = makePill("💭", bg: SKColor(white: 1, alpha: 0.85), size: 10)
+                default: break
+                }
+                if let m = v.marker { ui.addChild(m) }
+            }
+            if let m = v.marker {
+                m.position = CGPoint(x: base.x, y: base.y + 20)
+                m.isHidden = !visible
+                if key == "wait" { m.alpha = Int(now * 2) % 2 == 0 ? 1 : 0.55 }
+            }
+        }
+
+        // 말풍선: 겹치지 않게 위로 쌓고, 화면 밖으로 나가지 않게 한다
+        bubbles.removeAll { b in
+            if now > b.expires {
+                b.node.run(.sequence([.fadeOut(withDuration: 0.3), .removeFromParent()]))
+                return true
+            }
+            return false
+        }
+        var placed: [CGRect] = []
+        for b in bubbles {
+            var p: CGPoint
+            if let f = b.fixed { p = f } else if let a = b.anchor, a.parent != nil {
+                p = CGPoint(x: a.position.x * S, y: (a.position.y + b.lift) * S)
+            } else { continue }
+            let w = b.node.calculateAccumulatedFrame().width
+            p.x = min(max(p.x, w / 2 + 4), size.width - w / 2 - 4)
+            p.y = min(p.y, size.height - 10)
+            var r = CGRect(x: p.x - w / 2, y: p.y - 9, width: w, height: 18)
+            while placed.contains(where: { $0.intersects(r) }) && r.maxY + 20 < size.height {
+                r.origin.y += 20
+            }
+            placed.append(r)
+            b.node.position = CGPoint(x: r.midX, y: r.midY)
+        }
+    }
+
+    // MARK: 메뉴바용 요약
+
+    var roster: [(name: String, status: String, state: VState)] {
+        order.compactMap { villagers[$0] }.map { ($0.name, $0.statusText, $0.state) }
+    }
+}
+
+extension Sprites {
+    static let campfireFrames: [SKTexture] = (0..<3).map { campfire($0) }
+}

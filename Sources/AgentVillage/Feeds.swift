@@ -1,0 +1,201 @@
+import Foundation
+
+enum Paths {
+    static let base: URL = {
+        let u = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/AgentVillage", isDirectory: true)
+        try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
+        return u
+    }()
+    static var events: URL { base.appendingPathComponent("events.jsonl") }
+    static var state: URL { base.appendingPathComponent("state.json") }
+}
+
+struct HookEvent {
+    var name: String
+    var session: String
+    var cwd: String
+    var tool: String
+    var message: String
+
+    init?(json: [String: Any]) {
+        guard let name = json["hook_event_name"] as? String,
+              let session = json["session_id"] as? String else { return nil }
+        self.name = name
+        self.session = session
+        cwd = json["cwd"] as? String ?? ""
+        tool = json["tool_name"] as? String ?? ""
+        message = json["message"] as? String ?? ""
+    }
+
+    init(name: String, session: String, cwd: String, tool: String = "", message: String = "") {
+        self.name = name; self.session = session; self.cwd = cwd; self.tool = tool; self.message = message
+    }
+}
+
+/// Claude Code 훅이 한 줄씩 덧붙이는 events.jsonl을 꼬리 읽기 한다.
+final class EventFeed {
+    private let url: URL
+    private var offset: UInt64 = 0
+    private var pending = Data()
+    private var timer: Timer?
+    private let onEvent: (HookEvent) -> Void
+
+    init(url: URL = Paths.events, onEvent: @escaping (HookEvent) -> Void) {
+        self.url = url
+        self.onEvent = onEvent
+    }
+
+    func start() {
+        let fm = FileManager.default
+        if let size = (try? fm.attributesOfItem(atPath: url.path))?[.size] as? UInt64 {
+            if size > 8_000_000 {
+                // 오래 쌓인 로그는 옆으로 치우고 새로 시작한다.
+                let old = url.deletingLastPathComponent().appendingPathComponent("events.old.jsonl")
+                try? fm.removeItem(at: old)
+                try? fm.moveItem(at: url, to: old)
+                offset = 0
+            } else {
+                offset = size // 지난 기록은 다시 재생하지 않는다
+            }
+        }
+        timer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in self?.poll() }
+    }
+
+    private func poll() {
+        guard let fh = try? FileHandle(forReadingFrom: url) else { return }
+        defer { try? fh.close() }
+        guard let end = try? fh.seekToEnd() else { return }
+        if end < offset { offset = 0; pending.removeAll() }
+        guard end > offset else { return }
+        try? fh.seek(toOffset: offset)
+        let data = fh.readData(ofLength: Int(end - offset))
+        offset += UInt64(data.count)
+        pending.append(data)
+        while let nl = pending.firstIndex(of: 0x0A) {
+            let line = pending.subdata(in: pending.startIndex..<nl)
+            pending = pending.subdata(in: (nl + 1)..<pending.endIndex)
+            guard !line.isEmpty,
+                  let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                  let ev = HookEvent(json: obj) else { continue }
+            onEvent(ev)
+        }
+    }
+}
+
+enum CargoKind: String, Codable, CaseIterable {
+    case image, video, audio, document, package, code, other
+
+    var title: String {
+        switch self {
+        case .image: "그림"; case .video: "영상"; case .audio: "악보"; case .document: "문서"
+        case .package: "꾸러미"; case .code: "설계도"; case .other: "잡화"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .image: "🖼"; case .video: "🎞"; case .audio: "🎵"; case .document: "📜"
+        case .package: "📦"; case .code: "📐"; case .other: "🧺"
+        }
+    }
+    var color: UInt32 {
+        switch self {
+        case .image: 0xd9a441; case .video: 0x7a4fa0; case .audio: 0x2e86c1; case .document: 0xe8e0c8
+        case .package: 0x8a5a33; case .code: 0x4a90c0; case .other: 0x9a9a9a
+        }
+    }
+
+    static func of(_ name: String) -> CargoKind {
+        let ext = (name as NSString).pathExtension.lowercased()
+        switch ext {
+        case "png", "jpg", "jpeg", "gif", "heic", "webp", "svg", "tiff", "bmp", "psd", "avif": return .image
+        case "mp4", "mov", "mkv", "avi", "webm", "m4v": return .video
+        case "mp3", "wav", "m4a", "aac", "flac", "ogg", "aiff": return .audio
+        case "pdf", "doc", "docx", "txt", "md", "rtf", "pages", "hwp", "hwpx", "xls", "xlsx", "csv", "ppt", "pptx", "key", "numbers", "epub": return .document
+        case "zip", "dmg", "pkg", "tar", "gz", "tgz", "7z", "rar", "app", "ipa", "apk", "xip": return .package
+        case "json", "swift", "js", "ts", "py", "go", "html", "css", "yml", "yaml", "sh", "kt", "java", "rs", "c", "cpp", "h", "sql", "plist": return .code
+        default: return .other
+        }
+    }
+}
+
+struct Cargo {
+    var name: String
+    var kind: CargoKind
+}
+
+/// ~/Downloads에 새로 들어온 파일을 감지한다. 파일 내용은 열지 않고 이름과 크기만 본다.
+final class DownloadsWatcher {
+    private let dir: URL
+    private var known: Set<String> = []
+    private var growing: [String: UInt64] = [:]
+    private var primed = false
+    private var timer: Timer?
+    private let onCargo: (Cargo) -> Void
+
+    init(dir: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads"),
+         onCargo: @escaping (Cargo) -> Void) {
+        self.dir = dir
+        self.onCargo = onCargo
+    }
+
+    func start() {
+        poll()
+        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.poll() }
+    }
+
+    private static let partial: Set<String> = ["download", "crdownload", "part", "partial", "tmp", "opdownload"]
+
+    private func poll() {
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { return }
+        let current = Set(names.filter { !$0.hasPrefix(".") })
+        if !primed { known = current; primed = true; return }
+        for name in current.subtracting(known) {
+            let ext = (name as NSString).pathExtension.lowercased()
+            if Self.partial.contains(ext) { continue }
+            let size = ((try? fm.attributesOfItem(atPath: dir.appendingPathComponent(name).path))?[.size] as? UInt64) ?? 0
+            // 크기가 두 번 연속 같으면 다 받은 것으로 본다.
+            if let prev = growing[name], prev == size {
+                growing[name] = nil
+                known.insert(name)
+                onCargo(Cargo(name: name, kind: CargoKind.of(name)))
+            } else {
+                growing[name] = size
+            }
+        }
+        known.formIntersection(current)
+        growing = growing.filter { current.contains($0.key) }
+    }
+}
+
+struct VillageState: Codable {
+    var xp = 0
+    var tools = 0
+    var turns = 0
+    var downloads = 0
+    var sessions = 0
+    var crates: [String: Int] = [:]
+    var stage = 0
+}
+
+final class Store {
+    var s = VillageState()
+    let persist: Bool
+
+    init(persist: Bool) {
+        self.persist = persist
+        if persist, let d = try? Data(contentsOf: Paths.state),
+           let v = try? JSONDecoder().decode(VillageState.self, from: d) { s = v }
+    }
+
+    func save() {
+        guard persist, let d = try? JSONEncoder().encode(s) else { return }
+        try? d.write(to: Paths.state, options: .atomic)
+    }
+
+    static let thresholds = [0, 60, 250, 800, 2000]
+    static let stageNames = ["야영지", "마을", "읍", "도시", "성곽 도시"]
+
+    var computedStage: Int { Store.thresholds.lastIndex(where: { s.xp >= $0 }) ?? 0 }
+}

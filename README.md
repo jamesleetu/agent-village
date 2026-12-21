@@ -1,0 +1,57 @@
+# 에이전트 마을 (AgentVillage)
+
+Dock 바로 위에 사는 작은 픽셀 마을입니다. Claude Code 세션 하나가 주민 한 명이 되고,
+에이전트가 하는 일이 마을 생활로 보입니다. `~/Downloads`에 파일이 들어오면 항구에 배가 들어옵니다.
+
+## 주민이 하는 일
+
+| 에이전트 동작 | 마을에서 |
+|---|---|
+| `Bash` 등 셸 명령 | 대장간에서 망치질 (굴뚝 연기) |
+| `Edit` / `Write` | 목공소에서 작업 |
+| `Read` / `Grep` / `Glob` | 도서관에서 조사 |
+| `WebSearch` / `WebFetch` | 마을 밖 먼 길로 떠났다가 돌아옴 |
+| `mcp__*` 도구 | 장터에서 거래 (마을 단계부터) |
+| `Agent` / `Task` 서브에이전트 | 견습생이 따라다님 |
+| 권한 승인 요청 | 손을 들고 🙋 승인 필요 |
+| 응답 마침 (`Stop`) | 환호하고 ✅ 완료 표시, 경험치 +5 |
+| 세션 종료 | 집으로 돌아감 |
+
+이름표는 작업 폴더 이름입니다. 메뉴바 🏘 아이콘에 승인 대기·완료 수가 뜨고, 메뉴에서 주민별 현황을 볼 수 있습니다.
+
+## 다운로드 항구
+
+`~/Downloads`에 새 파일이 다 받아지면 배가 들어오고 짐꾼이 상자를 창고로 나릅니다.
+그림·영상·문서·꾸러미(zip, dmg)·설계도(코드)는 색이 다른 상자가 되고, 음악 파일이 오면 악사가 내려 광장에서 공연합니다.
+파일은 열지 않고 이름과 크기만 봅니다. 처음 실행하면 macOS가 다운로드 폴더 접근을 물어봅니다.
+
+## 그 밖에
+
+- 실제 시각에 맞춘 낮과 밤 (밤엔 창문과 대장간에 불이 켜지고 별이 뜸)
+- 실제 달에 맞춘 계절: 봄 꽃잎, 여름 초록, 가을 낙엽, 겨울 눈과 지붕 위 눈
+- 가끔 비
+- 성장: 야영지 → 마을(장터) → 읍(등대) → 도시(탑) → 성곽 도시(금빛 깃발). 단계가 오르면 불꽃놀이 축제
+- 죽음·실패·손실 없음. 마을은 자라기만 합니다
+- 화면을 덮어도 클릭은 통과하고, 전체 화면 앱에선 보이지 않습니다. 메뉴에서 "다른 창 위에 항상 표시"를 끄면 바탕화면에서만 보입니다
+
+## 설치
+
+```sh
+scripts/bundle.sh                 # build/AgentVillage.app 생성
+open build/AgentVillage.app
+scripts/hooks.py install          # ~/.claude/settings.json 에 훅 추가 (백업: settings.json.bak-agentvillage)
+scripts/hooks.py uninstall        # 훅 제거
+```
+
+훅은 입력 JSON을 `~/Library/Application Support/AgentVillage/events.jsonl`에 한 줄씩 덧붙이기만 합니다.
+앱이 꺼져 있어도 Claude 동작에는 영향이 없습니다.
+
+## 개발
+
+```sh
+swift build
+.build/debug/AgentVillage --demo                     # 가짜 에이전트와 화물선
+.build/debug/AgentVillage --demo --bg --hour 22 --month 4 --snapshot /tmp/v.png --snap-delay 8
+```
+
+옵션: `--demo`, `--hour H`, `--month M`, `--bg`(하늘색 배경), `--snapshot 경로`, `--snap-delay 초`, `--no-harbor`, `--no-persist`

@@ -1,0 +1,294 @@
+import AppKit
+import SpriteKit
+
+struct LaunchOptions {
+    var demo = false
+    var snapshot: String?
+    var snapDelay: Double = 8
+    var scene = SceneOptions()
+    var background = false
+    var noHarbor = false
+
+    static func parse(_ args: [String]) -> LaunchOptions {
+        var o = LaunchOptions()
+        var it = args.dropFirst().makeIterator()
+        while let a = it.next() {
+            switch a {
+            case "--demo": o.demo = true
+            case "--snapshot": o.snapshot = it.next()
+            case "--snap-delay": o.snapDelay = Double(it.next() ?? "") ?? 8
+            case "--hour": o.scene.hour = Double(it.next() ?? "")
+            case "--month": o.scene.month = Int(it.next() ?? "")
+            case "--bg": o.background = true
+            case "--no-harbor": o.noHarbor = true
+            case "--no-persist": o.scene.persist = false
+            default: break
+            }
+        }
+        if o.demo { o.scene.persist = false }
+        return o
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    let opts: LaunchOptions
+    let store: Store
+    var panel: NSPanel!
+    var skView: SKView!
+    var scene: VillageScene!
+    var feed: EventFeed?
+    var harbor: DownloadsWatcher?
+    var menu: MenuBarController!
+    var demo: Demo?
+    let stripHeight: CGFloat = 150
+
+    init(opts: LaunchOptions) {
+        self.opts = opts
+        store = Store(persist: opts.scene.persist)
+        super.init()
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let frame = stripFrame()
+        panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.ignoresMouseEvents = true
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        applyLevel()
+
+        skView = SKView(frame: NSRect(origin: .zero, size: frame.size))
+        skView.allowsTransparency = true
+        skView.preferredFramesPerSecond = 30
+        skView.ignoresSiblingOrder = false
+        panel.contentView = skView
+
+        scene = VillageScene(size: frame.size, store: store, opts: opts.scene)
+        if opts.background { scene.backgroundColor = NSColor(calibratedRed: 0.55, green: 0.72, blue: 0.9, alpha: 1) }
+        skView.presentScene(scene)
+        panel.orderFrontRegardless()
+        if UserDefaults.standard.bool(forKey: "hidden") { panel.orderOut(nil) }
+
+        menu = MenuBarController(app: self)
+        scene.onChange = { [weak self] in self?.menu.refreshTitle() }
+
+        feed = EventFeed { [weak self] e in self?.scene.handle(e) }
+        feed?.start()
+        if opts.demo {
+            demo = Demo(scene: scene)
+            demo?.start()
+        } else if !opts.noHarbor {
+            harbor = DownloadsWatcher { [weak self] c in self?.scene.receive(c) }
+            harbor?.start()
+        }
+
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.relayout()
+        }
+        Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.store.save() }
+
+        if let path = opts.snapshot {
+            DispatchQueue.main.asyncAfter(deadline: .now() + opts.snapDelay) { [weak self] in
+                self?.writeSnapshot(to: path)
+                exit(0)
+            }
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) { store.save() }
+
+    func stripFrame() -> NSRect {
+        let screen = NSScreen.screens.first ?? NSScreen.main!
+        let f = screen.frame, v = screen.visibleFrame
+        return NSRect(x: f.minX, y: v.minY, width: f.width, height: stripHeight)
+    }
+
+    func relayout() {
+        let f = stripFrame()
+        panel.setFrame(f, display: true)
+        skView.frame = NSRect(origin: .zero, size: f.size)
+    }
+
+    var alwaysOnTop: Bool {
+        get { UserDefaults.standard.object(forKey: "alwaysOnTop") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "alwaysOnTop"); applyLevel() }
+    }
+
+    func applyLevel() {
+        panel.level = alwaysOnTop ? .floating : NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
+    }
+
+    var isHidden: Bool {
+        get { !panel.isVisible }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "hidden")
+            if newValue { panel.orderOut(nil) } else { panel.orderFrontRegardless() }
+        }
+    }
+
+    func writeSnapshot(to path: String) {
+        guard let tex = skView.texture(from: scene) else { fputs("snapshot failed\n", stderr); return }
+        let img = tex.cgImage()
+        let url = URL(fileURLWithPath: path) as CFURL
+        guard let dest = CGImageDestinationCreateWithURL(url, "public.png" as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(dest, img, nil)
+        CGImageDestinationFinalize(dest)
+        print("snapshot: \(path)")
+    }
+}
+
+final class MenuBarController: NSObject, NSMenuDelegate {
+    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private unowned let app: AppDelegate
+
+    init(app: AppDelegate) {
+        self.app = app
+        super.init()
+        let menu = NSMenu()
+        menu.delegate = self
+        item.menu = menu
+        refreshTitle()
+    }
+
+    func refreshTitle() {
+        let r = app.scene.roster
+        let waiting = r.filter { $0.state == .waiting }.count
+        let done = r.filter { $0.state == .done }.count
+        var t = "🏘"
+        if waiting > 0 { t += " 🙋\(waiting)" }
+        if done > 0 { t += " ✅\(done)" }
+        item.button?.title = t
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let s = app.store.s
+        let stage = min(s.stage, Store.stageNames.count - 1)
+        let next = stage + 1 < Store.thresholds.count ? " · 다음 단계까지 \(Store.thresholds[stage + 1] - s.xp)" : ""
+        menu.addItem(disabled("\(Store.stageNames[stage]) — 경험치 \(s.xp)\(next)"))
+        menu.addItem(.separator())
+
+        let roster = app.scene.roster
+        if roster.isEmpty {
+            menu.addItem(disabled("주민 없음 — Claude Code를 실행하면 나와요"))
+        } else {
+            for v in roster {
+                let icon: String
+                switch v.state {
+                case .waiting: icon = "🙋"; case .done: icon = "✅"; case .thinking: icon = "💭"
+                case .working: icon = "🔨"; case .away: icon = "🧭"; default: icon = "🙂"
+                }
+                menu.addItem(disabled("\(icon) \(v.name) — \(v.status)"))
+            }
+        }
+        menu.addItem(.separator())
+        menu.addItem(disabled("도구 사용 \(s.tools) · 마친 일 \(s.turns) · 입항 화물 \(s.downloads)"))
+        let crates = CargoKind.allCases.compactMap { k -> String? in
+            guard let n = s.crates[k.rawValue], n > 0 else { return nil }
+            return "\(k.icon)\(n)"
+        }
+        if !crates.isEmpty { menu.addItem(disabled("창고: " + crates.joined(separator: " "))) }
+        menu.addItem(.separator())
+
+        let top = NSMenuItem(title: "다른 창 위에 항상 표시", action: #selector(toggleTop), keyEquivalent: "")
+        top.target = self
+        top.state = app.alwaysOnTop ? .on : .off
+        menu.addItem(top)
+        let hide = NSMenuItem(title: app.isHidden ? "마을 보이기" : "마을 숨기기", action: #selector(toggleHidden), keyEquivalent: "")
+        hide.target = self
+        menu.addItem(hide)
+
+        let test = NSMenuItem(title: "구경하기", action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        for (title, sel) in [("가짜 에이전트 불러오기", #selector(fakeAgent)), ("가짜 화물선 부르기", #selector(fakeShip)), ("축제 열기", #selector(party))] {
+            let i = NSMenuItem(title: title, action: sel, keyEquivalent: "")
+            i.target = self
+            sub.addItem(i)
+        }
+        test.submenu = sub
+        menu.addItem(test)
+        menu.addItem(.separator())
+        let quit = NSMenuItem(title: "종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(quit)
+    }
+
+    private func disabled(_ t: String) -> NSMenuItem {
+        let i = NSMenuItem(title: t, action: nil, keyEquivalent: "")
+        i.isEnabled = false
+        return i
+    }
+
+    @objc private func toggleTop() { app.alwaysOnTop.toggle() }
+    @objc private func toggleHidden() { app.isHidden.toggle() }
+    @objc private func fakeAgent() {
+        if app.demo == nil { app.demo = Demo(scene: app.scene) }
+        app.demo?.addSession()
+    }
+    @objc private func fakeShip() {
+        let samples = ["여행사진.heic", "계약서_최종.pdf", "Xcode_27.xip", "playlist.mp3", "data.json"]
+        app.scene.receive(Cargo(name: samples.randomElement()!, kind: .other).withKind())
+    }
+    @objc private func party() { app.scene.festival("오늘은 마을 축제! 🎉") }
+}
+
+extension Cargo {
+    func withKind() -> Cargo { Cargo(name: name, kind: CargoKind.of(name)) }
+}
+
+/// 실제 Claude 없이 마을을 움직여 보는 가짜 에이전트들.
+final class Demo {
+    private unowned let scene: VillageScene
+    private var timers: [Timer] = []
+    private var count = 0
+    private let names = ["truloop-ios", "ferry", "agentwake", "pokecard-price", "sanhaeng"]
+    private let tools = ["Bash", "Read", "Edit", "Grep", "WebSearch", "Write", "Bash", "Agent", "mcp__linear__get_issue", "Glob"]
+    private let cargo = ["여름휴가.jpg", "회의록.pdf", "Figma.dmg", "lofi_beat.mp3", "openapi.yaml", "screen.mov", "report.xlsx"]
+
+    init(scene: VillageScene) { self.scene = scene }
+
+    func start() {
+        for _ in 0..<3 { addSession() }
+        let t = Timer.scheduledTimer(withTimeInterval: 14, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.scene.receive(Cargo(name: self.cargo.randomElement()!, kind: .other).withKind())
+        }
+        timers.append(t)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self else { return }
+            self.scene.receive(Cargo(name: "lofi_beat.mp3", kind: .audio))
+            self.scene.receive(Cargo(name: "여름휴가.jpg", kind: .image))
+        }
+    }
+
+    func addSession() {
+        let id = "demo-\(count)"
+        let cwd = "/Users/demo/\(names[count % names.count])"
+        count += 1
+        var step = Int.random(in: 0..<6)
+        scene.handle(HookEvent(name: "SessionStart", session: id, cwd: cwd))
+        scene.handle(HookEvent(name: "UserPromptSubmit", session: id, cwd: cwd))
+        // 첫 순간부터 다양한 모습이 보이도록 사람마다 다른 단계에서 시작
+        let opening = ["Bash", "Read", "Edit"][(count - 1) % 3]
+        scene.handle(HookEvent(name: "PreToolUse", session: id, cwd: cwd, tool: opening))
+        if count == 3 { scene.handle(HookEvent(name: "PermissionRequest", session: id, cwd: cwd, tool: "Bash")) }
+        let t = Timer.scheduledTimer(withTimeInterval: Double.random(in: 3.5...6), repeats: true) { [weak self] _ in
+            guard let self else { return }
+            step += 1
+            let phase = step % 12
+            if phase == 9 {
+                self.scene.handle(HookEvent(name: "PermissionRequest", session: id, cwd: cwd, tool: "Bash"))
+            } else if phase == 10 {
+                self.scene.handle(HookEvent(name: "Stop", session: id, cwd: cwd))
+            } else if phase == 11 {
+                self.scene.handle(HookEvent(name: "UserPromptSubmit", session: id, cwd: cwd))
+            } else {
+                let tool = self.tools.randomElement()!
+                self.scene.handle(HookEvent(name: "PostToolUse", session: id, cwd: cwd, tool: tool))
+                self.scene.handle(HookEvent(name: "PreToolUse", session: id, cwd: cwd, tool: tool))
+            }
+        }
+        timers.append(t)
+    }
+}
