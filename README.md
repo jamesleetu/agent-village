@@ -65,6 +65,7 @@ Codex의 `apply_patch`는 목공소, 셸은 대장간, `request_user_input`은 �
 ## 설치
 
 ```sh
+brew trust --cask jamesleetu/tap/agent-village   # 최신 Homebrew는 외부 tap을 한 번 신뢰해야 합니다
 brew install --cask jamesleetu/tap/agent-village
 ```
 
