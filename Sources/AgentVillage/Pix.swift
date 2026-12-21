@@ -51,6 +51,15 @@ final class Pix {
         }
     }
 
+    var cgImage: CGImage? {
+        let provider = CGDataProvider(data: Data(buf) as CFData)!
+        return CGImage(
+            width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+    }
+
     var texture: SKTexture {
         let data = Data(buf) as CFData
         let provider = CGDataProvider(data: data)!

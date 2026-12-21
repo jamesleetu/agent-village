@@ -45,14 +45,22 @@ Dock 바로 위에 사는 작은 픽셀 마을입니다. Claude Code 세션 하�
 ## 설치
 
 ```sh
-scripts/bundle.sh                 # build/AgentVillage.app 생성
-open build/AgentVillage.app
-scripts/hooks.py install          # ~/.claude/settings.json 에 훅 추가 (백업: settings.json.bak-agentvillage)
-scripts/hooks.py uninstall        # 훅 제거
+brew install --cask jamesleetu/tap/agent-village
 ```
 
-훅은 입력 JSON을 `~/Library/Application Support/AgentVillage/events.jsonl`에 한 줄씩 덧붙이기만 합니다.
-앱이 꺼져 있어도 Claude 동작에는 영향이 없습니다.
+또는 [Releases](https://github.com/jamesleetu/agent-village/releases)에서 dmg를 받아 응용 프로그램 폴더로 옮깁니다.
+처음 실행하면 안내 창에서 **Claude Code 연결**과 **로그인할 때 열기**를 켤 수 있습니다. 나중에는 메뉴바 🏘 메뉴에서 바꿉니다.
+
+연결은 `~/.claude/settings.json`에 훅을 추가합니다. 다른 훅과 설정은 그대로 두고, 처음 한 번 `settings.json.bak-agentvillage` 백업을 남깁니다.
+훅은 입력 JSON을 `~/Library/Application Support/AgentVillage/events.jsonl`에 한 줄씩 덧붙이기만 하고, 앱이 꺼져 있어도 Claude 동작에는 영향이 없습니다.
+터미널에서는 `AgentVillage.app/Contents/MacOS/AgentVillage --install-hooks` / `--uninstall-hooks`. Homebrew로 지우면 훅도 함께 빠집니다.
+
+## 배포
+
+1. 개인 Apple Developer 계정에서 **Developer ID Application** 인증서를 발급합니다.
+2. 로컬: `xcrun notarytool store-credentials agentvillage` 후 `VERSION=0.1.0 NOTARY_PROFILE=agentvillage scripts/release.sh`
+3. CI: 저장소 Secrets에 `DEVELOPER_ID_P12`(base64), `DEVELOPER_ID_P12_PASSWORD`, `NOTARY_KEY`(App Store Connect API .p8, base64), `NOTARY_KEY_ID`, `NOTARY_ISSUER`를 넣고 `v0.1.0` 태그를 push합니다.
+4. Release 요약에 나온 sha256으로 `packaging/agent-village.rb`를 tap의 `Casks/`에 반영합니다.
 
 ## 개발
 

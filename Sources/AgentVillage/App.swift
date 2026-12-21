@@ -47,6 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var menu: MenuBarController!
     var demo: Demo?
     var away: AwayWatcher?
+    let onboarding = OnboardingController()
     let stripHeight: CGFloat = 150
 
     init(opts: LaunchOptions) {
@@ -103,6 +104,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.relayout()
         }
         Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.store.save() }
+
+        if opts.snapshot == nil && !opts.demo && !UserDefaults.standard.bool(forKey: "onboarded") {
+            onboarding.show()
+        }
 
         if let path = opts.snapshot {
             DispatchQueue.main.asyncAfter(deadline: .now() + opts.snapDelay) { [weak self] in
@@ -229,6 +234,19 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         hide.target = self
         menu.addItem(hide)
 
+        let hooked = HookInstaller.isInstalled
+        let connect = NSMenuItem(title: hooked ? "Claude Code 연결됨" : "Claude Code 연결하기…", action: #selector(toggleHooks), keyEquivalent: "")
+        connect.target = self
+        connect.state = hooked ? .on : .off
+        menu.addItem(connect)
+        let login = NSMenuItem(title: "로그인할 때 열기", action: #selector(toggleLogin), keyEquivalent: "")
+        login.target = self
+        login.state = LoginItem.isEnabled ? .on : .off
+        menu.addItem(login)
+        let guide = NSMenuItem(title: "안내 보기", action: #selector(showGuide), keyEquivalent: "")
+        guide.target = self
+        menu.addItem(guide)
+
         let test = NSMenuItem(title: "구경하기", action: nil, keyEquivalent: "")
         let sub = NSMenu()
         for (title, sel) in [("가짜 에이전트 불러오기", #selector(fakeAgent)), ("가짜 화물선 부르기", #selector(fakeShip)), ("축제 열기", #selector(party))] {
@@ -259,6 +277,28 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         return i
     }
 
+    @objc private func toggleHooks() {
+        do {
+            if HookInstaller.isInstalled {
+                let a = NSAlert()
+                a.messageText = "Claude Code 연결을 끊을까요?"
+                a.informativeText = "~/.claude/settings.json 에서 마을 훅만 빼요. 다른 설정은 그대로예요."
+                a.addButton(withTitle: "연결 끊기")
+                a.addButton(withTitle: "취소")
+                NSApp.activate(ignoringOtherApps: true)
+                guard a.runModal() == .alertFirstButtonReturn else { return }
+                try HookInstaller.uninstall()
+            } else {
+                try HookInstaller.install()
+            }
+        } catch {
+            let a = NSAlert(error: error)
+            NSApp.activate(ignoringOtherApps: true)
+            a.runModal()
+        }
+    }
+    @objc private func toggleLogin() { try? LoginItem.set(!LoginItem.isEnabled) }
+    @objc private func showGuide() { app.onboarding.show() }
     @objc private func toggleTop() { app.alwaysOnTop.toggle() }
     @objc private func toggleHidden() { app.isHidden.toggle() }
     @objc private func fakeAgent() {
