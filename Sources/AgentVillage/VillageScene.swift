@@ -205,6 +205,7 @@ struct SceneOptions {
     var hour: Double?
     var month: Int?
     var persist = true
+    var noRain = false   // 홍보 촬영용
 }
 
 final class VillageScene: SKScene {
@@ -1152,7 +1153,7 @@ final class VillageScene: SKScene {
 
         // 비 (겨울엔 눈이 대신 온다)
         let date = Date()
-        if season != .winter {
+        if season != .winter && !opts.noRain {
             if date > nextWeatherRoll {
                 nextWeatherRoll = date.addingTimeInterval(20 * 60)
                 if Double.random(in: 0..<1) < 0.12 { rainUntil = date.addingTimeInterval(10 * 60) }

@@ -14,6 +14,11 @@ struct LaunchOptions {
     var paused = false
     var vsync = false   // 측정용: 예전처럼 화면 주사율 루프로 그린다
     var simulateAway: (Double, Double)?
+    var stage: Int?          // 홍보·시험용: 이 단계까지 자란 마을로 시작
+    var promo = false        // 홍보용 데모: Claude·Codex·대화 앱 손님이 섞여 나온다
+    var record: String?      // 이 폴더에 프레임 PNG를 연속 저장하고 끝낸다
+    var recordSecs: Double = 20
+    var recordFPS: Double = 24
 
     static func parse(_ args: [String]) -> LaunchOptions {
         var o = LaunchOptions()
@@ -21,6 +26,11 @@ struct LaunchOptions {
         while let a = it.next() {
             switch a {
             case "--demo": o.demo = true
+            case "--promo": o.demo = true; o.promo = true; o.scene.noRain = true
+            case "--stage": o.stage = Int(it.next() ?? "")
+            case "--record": o.record = it.next()
+            case "--record-secs": o.recordSecs = Double(it.next() ?? "") ?? 20
+            case "--record-fps": o.recordFPS = Double(it.next() ?? "") ?? 24
             case "--snapshot": o.snapshot = it.next()
             case "--snap-delay": o.snapDelay = Double(it.next() ?? "") ?? 8
             case "--hour": o.scene.hour = Double(it.next() ?? "")
@@ -40,6 +50,7 @@ struct LaunchOptions {
             }
         }
         if o.demo { o.scene.persist = false }
+        if let r = o.record, o.snapshot == nil { o.snapshot = r }   // 녹화도 스냅샷 경로(화면 주사율 그리기)를 탄다
         return o
     }
 }
@@ -75,6 +86,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     init(opts: LaunchOptions) {
         self.opts = opts
         store = Store(persist: opts.scene.persist)
+        if let st = opts.stage, Store.thresholds.indices.contains(st) {
+            store.s.xp = Store.thresholds[st] + 10
+            store.s.stage = st
+            store.s.crates = ["image": 14, "doc": 9, "audio": 5, "video": 4, "app": 3]
+        }
         super.init()
     }
 
@@ -140,7 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if chatGuests { startPresence() }
         }
         if opts.demo {
-            demo = Demo(scene: scene)
+            demo = Demo(scene: scene, promo: opts.promo)
             demo?.start()
         } else if !opts.noHarbor {
             harbor = DownloadsWatcher { [weak self] c in self?.scene.receive(c) }
@@ -162,7 +178,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onboarding.show()
         }
 
-        if let path = opts.snapshot {
+        if let dir = opts.record {
+            DispatchQueue.main.asyncAfter(deadline: .now() + opts.snapDelay) { [weak self] in self?.startRecording(into: dir) }
+        } else if let path = opts.snapshot {
             DispatchQueue.main.asyncAfter(deadline: .now() + opts.snapDelay) { [weak self] in
                 self?.writeSnapshot(to: path)
                 exit(0)
@@ -247,6 +265,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 움직이는 게 있으면 초당 12장, 조용하면 그 절반
         oddFrame.toggle()
         if scene.busy || oddFrame { skView.isPaused = false }
+    }
+
+    /// 프레임을 일정 간격으로 PNG로 남긴다. 저장은 뒤 스레드에서 해서 그리기를 막지 않는다.
+    func startRecording(into dir: String) {
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let q = DispatchQueue(label: "record", qos: .userInitiated)
+        let total = Int(opts.recordSecs * opts.recordFPS)
+        var n = 0
+        Timer.scheduledTimer(withTimeInterval: 1 / opts.recordFPS, repeats: true) { [weak self] t in
+            guard let self, let tex = self.skView.texture(from: self.scene) else { return }
+            let img = tex.cgImage()
+            let path = String(format: "%@/f%05d.png", dir, n)
+            q.async {
+                let url = URL(fileURLWithPath: path) as CFURL
+                if let d = CGImageDestinationCreateWithURL(url, "public.png" as CFString, 1, nil) {
+                    CGImageDestinationAddImage(d, img, nil); CGImageDestinationFinalize(d)
+                }
+            }
+            n += 1
+            if n >= total {
+                t.invalidate()
+                q.async { DispatchQueue.main.async { print("recorded \(n) frames"); exit(0) } }
+            }
+        }
     }
 
     func writeSnapshot(to path: String) {
@@ -464,15 +506,31 @@ final class Demo {
     private unowned let scene: VillageScene
     private var timers: [Timer] = []
     private var count = 0
-    private let names = ["my-app", "my-app", "blog", "my-app", "pixel-game"]
+    private let promo: Bool
+    private var names: [String] { promo ? ["shop-web", "api-server", "blog", "mobile-app", "shop-web"] : ["my-app", "my-app", "blog", "my-app", "pixel-game"] }
+    private var agents: [AgentKind] { promo ? [.claude, .codex, .claude, .codex, .claude] : [.claude] }
     private let prompts = ["로그인 화면 버그 고쳐줘", "푸시 알림 설정 추가해 줘", "README 다듬어 줘", "테스트 실패 원인 찾아줘", "흔들다리 밸런스 조정"]
     private let tools = ["Bash", "Read", "Edit", "Grep", "WebSearch", "Write", "Bash", "Agent", "mcp__linear__get_issue", "Glob"]
     private let cargo = ["여름휴가.jpg", "회의록.pdf", "Figma.dmg", "lofi_beat.mp3", "openapi.yaml", "screen.mov", "report.xlsx"]
 
-    init(scene: VillageScene) { self.scene = scene }
+    init(scene: VillageScene, promo: Bool = false) { self.scene = scene; self.promo = promo }
+
+    private func send(_ e: HookEvent, _ agent: AgentKind) {
+        var e = e
+        e.agent = agent
+        scene.handle(e)
+    }
 
     func start() {
         for _ in 0..<4 { addSession() }
+        if promo {
+            // 대화 앱 손님 둘
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                self?.send(HookEvent(name: "SessionStart", session: "app:chatgpt", cwd: "/" + AgentKind.chatgpt.title), .chatgpt)
+                self?.send(HookEvent(name: "AppFocus", session: "app:chatgpt", cwd: "/" + AgentKind.chatgpt.title), .chatgpt)
+                self?.send(HookEvent(name: "SessionStart", session: "app:claude", cwd: "/" + AgentKind.claudeApp.title), .claudeApp)
+            }
+        }
         let t = Timer.scheduledTimer(withTimeInterval: 14, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.scene.receive(Cargo(name: self.cargo.randomElement()!, kind: .other).withKind())
@@ -489,28 +547,29 @@ final class Demo {
         let id = "demo-\(count)"
         let cwd = "/Users/demo/\(names[count % names.count])"
         let prompt = prompts[count % prompts.count]
+        let agent = agents[count % agents.count]
         count += 1
         var step = Int.random(in: 0..<6)
-        scene.handle(HookEvent(name: "SessionStart", session: id, cwd: cwd))
-        scene.handle(HookEvent(name: "UserPromptSubmit", session: id, cwd: cwd, prompt: prompt))
+        send(HookEvent(name: "SessionStart", session: id, cwd: cwd), agent)
+        send(HookEvent(name: "UserPromptSubmit", session: id, cwd: cwd, prompt: prompt), agent)
         // 첫 순간부터 다양한 모습이 보이도록 사람마다 다른 단계에서 시작
         let opening = ["Bash", "Read", "Edit"][(count - 1) % 3]
-        scene.handle(HookEvent(name: "PreToolUse", session: id, cwd: cwd, tool: opening))
-        if count == 3 { scene.handle(HookEvent(name: "PermissionRequest", session: id, cwd: cwd, tool: "Bash")) }
+        send(HookEvent(name: "PreToolUse", session: id, cwd: cwd, tool: opening), agent)
+        if count == 3 { send(HookEvent(name: "PermissionRequest", session: id, cwd: cwd, tool: "Bash"), agent) }
         let t = Timer.scheduledTimer(withTimeInterval: Double.random(in: 3.5...6), repeats: true) { [weak self] _ in
             guard let self else { return }
             step += 1
             let phase = step % 12
             if phase == 9 {
-                self.scene.handle(HookEvent(name: "PermissionRequest", session: id, cwd: cwd, tool: "Bash"))
+                self.send(HookEvent(name: "PermissionRequest", session: id, cwd: cwd, tool: "Bash"), agent)
             } else if phase == 10 {
-                self.scene.handle(HookEvent(name: "Stop", session: id, cwd: cwd))
+                self.send(HookEvent(name: "Stop", session: id, cwd: cwd), agent)
             } else if phase == 11 {
-                self.scene.handle(HookEvent(name: "UserPromptSubmit", session: id, cwd: cwd))
+                self.send(HookEvent(name: "UserPromptSubmit", session: id, cwd: cwd), agent)
             } else {
                 let tool = self.tools.randomElement()!
-                self.scene.handle(HookEvent(name: "PostToolUse", session: id, cwd: cwd, tool: tool))
-                self.scene.handle(HookEvent(name: "PreToolUse", session: id, cwd: cwd, tool: tool))
+                self.send(HookEvent(name: "PostToolUse", session: id, cwd: cwd, tool: tool), agent)
+                self.send(HookEvent(name: "PreToolUse", session: id, cwd: cwd, tool: tool), agent)
             }
         }
         timers.append(t)

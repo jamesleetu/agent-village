@@ -94,4 +94,4 @@ swift build
 .build/debug/AgentVillage --demo --bg --hour 22 --month 4 --snapshot /tmp/v.png --snap-delay 8
 ```
 
-옵션: `--demo`, `--hour H`, `--month M`, `--bg`(하늘색 배경), `--snapshot 경로`, `--snap-delay 초`, `--no-harbor`, `--no-persist`, `--away-after 초`, `--simulate-away 시작,끝`(실행 뒤 초), `--quiet`(실제 이벤트 무시), `--fps N`, `--vsync`, `--paused` (측정용. 환경 변수 `AGENTVILLAGE_FPS_LOG=1` 프레임 수, `AGENTVILLAGE_EVENT_LOG=1` 받은 이벤트, `AGENTVILLAGE_DATA_DIR` 데이터 폴더)
+옵션: `--demo`, `--hour H`, `--month M`, `--bg`(하늘색 배경), `--snapshot 경로`, `--snap-delay 초`, `--no-harbor`, `--no-persist`, `--away-after 초`, `--simulate-away 시작,끝`(실행 뒤 초), `--quiet`(실제 이벤트 무시), `--fps N`, `--vsync`, `--paused` (측정용. 환경 변수 `AGENTVILLAGE_FPS_LOG=1` 프레임 수, `AGENTVILLAGE_EVENT_LOG=1` 받은 이벤트, `AGENTVILLAGE_DATA_DIR` 데이터 폴더). 홍보 촬영: `--promo`(Claude·Codex·대화 앱 섞인 데모, 비 없음), `--stage 0~4`(자란 마을로 시작), `--record 폴더 --record-secs 초 --record-fps 장`(프레임 PNG 연속 저장)
