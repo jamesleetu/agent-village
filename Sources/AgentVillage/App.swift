@@ -106,6 +106,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: panel, queue: .main) { [weak self] _ in
             self?.updatePause()
         }
+        for name in [NSWorkspace.screensDidWakeNotification, NSWorkspace.activeSpaceDidChangeNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.updatePause()
+            }
+        }
         updatePause()
         // 화면 주사율(최대 120Hz)로 깨어나는 디스플레이 링크 대신, 멈춰 둔 뷰를 우리 타이머로 한 장씩 그린다.
         if !opts.vsync && opts.snapshot == nil {
@@ -199,27 +204,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var shouldDraw: Bool { !opts.paused && panel.isVisible && panel.occlusionState.contains(.visible) }
 
     private var tick: Timer?
+    private var tickInterval: Double = 0
     private var oddFrame = false
 
+    /// 그리기 타이머를 상황에 맞춘다.
+    /// 보이면 초당 12번, 가려졌으면 1초에 한 번 다시 확인만 한다 (가려짐 알림을 놓쳐 멈춘 채 남지 않게).
+    /// 사용자가 숨겼으면 타이머를 끈다.
     func updatePause() {
         guard opts.snapshot == nil else { return }
         guard scene?.manualTick == true else { skView.isPaused = !shouldDraw; return }
-        // 보일 때만 타이머를 돌린다. 가려지면 타이머까지 멈춰 앱이 깨어나지 않게 한다.
-        if shouldDraw, tick == nil {
-            // 움직이는 게 있으면 초당 12장, 조용하면 그 절반
-            let t = Timer(timeInterval: 1.0 / Double(opts.fps), repeats: true) { [weak self] _ in
-                guard let self else { return }
-                self.oddFrame.toggle()
-                if self.scene.busy || self.oddFrame { self.skView.isPaused = false }
-            }
-            t.tolerance = 0.02
-            RunLoop.main.add(t, forMode: .common)
-            tick = t
-        } else if !shouldDraw {
+        let want: Double = (opts.paused || !panel.isVisible) ? 0 : (shouldDraw ? 1.0 / Double(opts.fps) : 1.0)
+        if want != tickInterval {
             tick?.invalidate()
             tick = nil
-            skView.isPaused = true
+            tickInterval = want
+            if want > 0 {
+                let t = Timer(timeInterval: want, repeats: true) { [weak self] _ in self?.onTick() }
+                t.tolerance = want < 0.5 ? 0.02 : 0.3
+                RunLoop.main.add(t, forMode: .common)
+                tick = t
+            }
         }
+        if shouldDraw { skView.isPaused = false } else { skView.isPaused = true }
+    }
+
+    private func onTick() {
+        // 보임 상태가 바뀌었는데 알림이 안 왔으면 여기서 맞춘다
+        if shouldDraw != (tickInterval < 0.5) { updatePause(); return }
+        guard shouldDraw else { return }
+        // 움직이는 게 있으면 초당 12장, 조용하면 그 절반
+        oddFrame.toggle()
+        if scene.busy || oddFrame { skView.isPaused = false }
     }
 
     func writeSnapshot(to path: String) {
