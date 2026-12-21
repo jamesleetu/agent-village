@@ -175,12 +175,20 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             menu.addItem(disabled("주민 없음 — Claude Code를 실행하면 나와요"))
         } else {
             for v in roster {
-                let icon: String
-                switch v.state {
-                case .waiting: icon = "🙋"; case .done: icon = "✅"; case .thinking: icon = "💭"
-                case .working: icon = "🔨"; case .away: icon = "🧭"; default: icon = "🙂"
+                let item = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+                let text = NSMutableAttributedString(
+                    string: "\(v.icon) \(v.name)  ",
+                    attributes: [.font: NSFont.boldSystemFont(ofSize: 13)])
+                text.append(NSAttributedString(string: v.status, attributes: [.font: NSFont.systemFont(ofSize: 13)]))
+                if !v.prompt.isEmpty {
+                    let p = v.prompt.count > 48 ? String(v.prompt.prefix(47)) + "…" : v.prompt
+                    text.append(NSAttributedString(string: "\n      “\(p)”", attributes: [
+                        .font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]))
                 }
-                menu.addItem(disabled("\(icon) \(v.name) — \(v.status)"))
+                item.attributedTitle = text
+                item.image = swatch(v.shirt)
+                item.isEnabled = false
+                menu.addItem(item)
             }
         }
         menu.addItem(.separator())
@@ -214,6 +222,16 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(quit)
     }
 
+    /// 마을 속 주민의 옷 색과 같은 동그라미.
+    private func swatch(_ c: UInt32) -> NSImage {
+        NSImage(size: NSSize(width: 12, height: 12), flipped: false) { r in
+            NSColor(srgbRed: CGFloat((c >> 16) & 0xff) / 255, green: CGFloat((c >> 8) & 0xff) / 255,
+                    blue: CGFloat(c & 0xff) / 255, alpha: 1).setFill()
+            NSBezierPath(ovalIn: r.insetBy(dx: 1, dy: 1)).fill()
+            return true
+        }
+    }
+
     private func disabled(_ t: String) -> NSMenuItem {
         let i = NSMenuItem(title: t, action: nil, keyEquivalent: "")
         i.isEnabled = false
@@ -242,14 +260,15 @@ final class Demo {
     private unowned let scene: VillageScene
     private var timers: [Timer] = []
     private var count = 0
-    private let names = ["truloop-ios", "ferry", "agentwake", "pokecard-price", "sanhaeng"]
+    private let names = ["truloop-rn", "truloop-rn", "ferry", "truloop-rn", "sanhaeng"]
+    private let prompts = ["로그인 화면 버그 고쳐줘", "푸시 알림 설정 추가해 줘", "README 다듬어 줘", "테스트 실패 원인 찾아줘", "흔들다리 밸런스 조정"]
     private let tools = ["Bash", "Read", "Edit", "Grep", "WebSearch", "Write", "Bash", "Agent", "mcp__linear__get_issue", "Glob"]
     private let cargo = ["여름휴가.jpg", "회의록.pdf", "Figma.dmg", "lofi_beat.mp3", "openapi.yaml", "screen.mov", "report.xlsx"]
 
     init(scene: VillageScene) { self.scene = scene }
 
     func start() {
-        for _ in 0..<3 { addSession() }
+        for _ in 0..<4 { addSession() }
         let t = Timer.scheduledTimer(withTimeInterval: 14, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.scene.receive(Cargo(name: self.cargo.randomElement()!, kind: .other).withKind())
@@ -265,10 +284,11 @@ final class Demo {
     func addSession() {
         let id = "demo-\(count)"
         let cwd = "/Users/demo/\(names[count % names.count])"
+        let prompt = prompts[count % prompts.count]
         count += 1
         var step = Int.random(in: 0..<6)
         scene.handle(HookEvent(name: "SessionStart", session: id, cwd: cwd))
-        scene.handle(HookEvent(name: "UserPromptSubmit", session: id, cwd: cwd))
+        scene.handle(HookEvent(name: "UserPromptSubmit", session: id, cwd: cwd, prompt: prompt))
         // 첫 순간부터 다양한 모습이 보이도록 사람마다 다른 단계에서 시작
         let opening = ["Bash", "Read", "Edit"][(count - 1) % 3]
         scene.handle(HookEvent(name: "PreToolUse", session: id, cwd: cwd, tool: opening))

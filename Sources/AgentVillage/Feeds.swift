@@ -17,6 +17,7 @@ struct HookEvent {
     var cwd: String
     var tool: String
     var message: String
+    var prompt = ""
 
     init?(json: [String: Any]) {
         guard let name = json["hook_event_name"] as? String,
@@ -26,10 +27,11 @@ struct HookEvent {
         cwd = json["cwd"] as? String ?? ""
         tool = json["tool_name"] as? String ?? ""
         message = json["message"] as? String ?? ""
+        prompt = json["prompt"] as? String ?? ""
     }
 
-    init(name: String, session: String, cwd: String, tool: String = "", message: String = "") {
-        self.name = name; self.session = session; self.cwd = cwd; self.tool = tool; self.message = message
+    init(name: String, session: String, cwd: String, tool: String = "", message: String = "", prompt: String = "") {
+        self.name = name; self.session = session; self.cwd = cwd; self.tool = tool; self.message = message; self.prompt = prompt
     }
 }
 

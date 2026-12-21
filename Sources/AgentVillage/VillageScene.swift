@@ -72,19 +72,44 @@ final class Villager {
     var wanderAt: TimeInterval = 0
     var cheerUntil: TimeInterval = 0
     var apprentices: [Actor] = []
-    let nameLabel: SKNode
-    var marker: SKNode?
-    var markerKey = ""
+    var tag = SKNode()
+    let leader = SKSpriteNode()
+    var tagKey = ""
+    let shirt: UInt32
+    var number = 1
+    var prompt = ""
+    var duplicate = false
 
-    init(id: String, name: String, homeX: CGFloat) {
+    init(id: String, name: String, homeX: CGFloat, shirt: UInt32, number: Int) {
         self.id = id
         self.name = name
         self.homeX = homeX
+        self.shirt = shirt
+        self.number = number
         let h = stableHash(id + name)
-        actor = Actor(x: homeX, shirt: C.shirts[Int(h % UInt64(C.shirts.count))],
+        actor = Actor(x: homeX, shirt: shirt,
                       hair: C.hairs[Int((h >> 8) % UInt64(C.hairs.count))],
                       skin: C.skins[Int((h >> 16) % UInt64(C.skins.count))])
-        nameLabel = makeName(name)
+    }
+
+    /// 같은 이름이 둘 이상이면 ①②③ 번호를 붙인다.
+    var displayName: String { duplicate ? "\(name) \(circled(number))" : name }
+
+    /// 지금 하는 일을 한눈에 보여 주는 아이콘.
+    var icon: String {
+        switch state {
+        case .idle: "😌"
+        case .thinking: "💭"
+        case .working(let s):
+            switch s {
+            case .forge: "🔨"; case .workshop: "🪚"; case .library: "📖"
+            case .market: "🛒"; case .gate: "🧭"; case .square: "📝"
+            }
+        case .waiting: "🙋"
+        case .done: "✅"
+        case .away: "🧭"
+        case .leaving: "🏠"
+        }
     }
 
     var statusText: String {
@@ -92,22 +117,50 @@ final class Villager {
         case .idle: "광장에서 쉬는 중"
         case .thinking: "궁리하는 중"
         case .working(let s): "\(s.title)에서 \(lastTool)"
-        case .waiting: "승인 기다리는 중"
-        case .done: "일 마침 — 확인해 주세요"
+        case .waiting: "승인 필요 — 터미널을 확인해 주세요"
+        case .done: "일 마침 — 결과를 확인해 주세요"
         case .away: "먼 길에서 \(lastTool)"
         case .leaving: "집으로 돌아가는 중"
         }
     }
 }
 
-func makeName(_ text: String) -> SKNode {
+func circled(_ n: Int) -> String {
+    let marks = ["①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩"]
+    return n >= 1 && n <= marks.count ? marks[n - 1] : "#\(n)"
+}
+
+/// 이름표: 위는 옷 색 테두리의 이름 알약(상태 아이콘 포함), 아래는 마지막 요청 한 줄.
+func makeTag(icon: String, name: String, shirt: UInt32, state: VState, caption: String) -> SKNode {
     let n = SKNode()
-    let shadow = SKLabelNode(text: text)
-    shadow.fontName = "AppleSDGothicNeo-Bold"; shadow.fontSize = 10; shadow.fontColor = SKColor(white: 0, alpha: 0.7)
-    shadow.position = CGPoint(x: 1, y: -1)
+    let bg: SKColor, fg: SKColor
+    var text = "\(icon) \(name)"
+    switch state {
+    case .waiting: bg = skColor(0xf39c12, 0.95); fg = .black; text += " · 승인 필요"
+    case .done: bg = skColor(0x27ae60, 0.95); fg = .white; text += " · 완료"
+    default: bg = SKColor(white: 0.1, alpha: 0.8); fg = .white
+    }
     let label = SKLabelNode(text: text)
-    label.fontName = "AppleSDGothicNeo-Bold"; label.fontSize = 10; label.fontColor = SKColor(white: 1, alpha: 0.95)
-    n.addChild(shadow); n.addChild(label)
+    label.fontName = "AppleSDGothicNeo-Bold"; label.fontSize = 11; label.fontColor = fg
+    label.verticalAlignmentMode = .center; label.horizontalAlignmentMode = .center
+    let w = label.frame.width + 14, h: CGFloat = 18
+    let pill = SKShapeNode(rectOf: CGSize(width: w, height: h), cornerRadius: h / 2)
+    pill.fillColor = bg
+    pill.strokeColor = skColor(shirt)
+    pill.lineWidth = 2
+    let top = SKNode()
+    top.position = CGPoint(x: 0, y: caption.isEmpty ? 9 : 22)
+    top.addChild(pill); top.addChild(label)
+    n.addChild(top)
+    if !caption.isEmpty {
+        for (dx, dy, color) in [(CGFloat(1), CGFloat(-1), SKColor(white: 0, alpha: 0.75)), (0, 0, SKColor(white: 1, alpha: 0.95))] {
+            let c = SKLabelNode(text: caption)
+            c.fontName = "AppleSDGothicNeo-Medium"; c.fontSize = 10; c.fontColor = color
+            c.verticalAlignmentMode = .center; c.horizontalAlignmentMode = .center
+            c.position = CGPoint(x: dx, y: 5 + dy)
+            n.addChild(c)
+        }
+    }
     return n
 }
 
@@ -475,6 +528,9 @@ final class VillageScene: SKScene {
         case "SessionStart":
             break
         case "UserPromptSubmit":
+            let p = e.prompt.split(whereSeparator: { $0.isNewline }).first.map(String.init) ?? ""
+            let clean = p.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+            if !clean.isEmpty { v.prompt = clean }
             setState(v, .thinking)
         case "PreToolUse":
             v.lastTool = e.tool
@@ -510,21 +566,41 @@ final class VillageScene: SKScene {
 
     private func ensureVillager(_ e: HookEvent) -> Villager {
         if let v = villagers[e.session] {
-            if !e.cwd.isEmpty { v.name = projectName(e.cwd) }
+            if !e.cwd.isEmpty, projectName(e.cwd) != v.name {
+                v.name = projectName(e.cwd)
+                refreshDuplicates()
+            }
             return v
         }
         let idx = order.count
         order.append(e.session)
         let home = houseXs.isEmpty ? 20 : houseXs[idx % houseXs.count]
-        let v = Villager(id: e.session, name: projectName(e.cwd), homeX: home)
+        let name = projectName(e.cwd)
+        let used = Set(villagers.values.map(\.shirt))
+        let start = Int(stableHash(e.session) % UInt64(C.shirts.count))
+        let shirt = (0..<C.shirts.count).map { C.shirts[(start + $0) % C.shirts.count] }.first { !used.contains($0) }
+            ?? C.shirts[start]
+        let taken = Set(villagers.values.filter { $0.name == name }.map(\.number))
+        let number = (1...).first { !taken.contains($0) }!
+        let v = Villager(id: e.session, name: name, homeX: home, shirt: shirt, number: number)
         v.actor.node.alpha = 0
         v.actor.node.run(.fadeIn(withDuration: 0.6))
         actors.addChild(v.actor.node)
-        ui.addChild(v.nameLabel)
+        v.leader.color = skColor(shirt)
+        v.leader.alpha = 0.8
+        ui.addChild(v.leader)
+        ui.addChild(v.tag)
         villagers[e.session] = v
         store.s.sessions += 1
-        say("\(v.name) 주민이 나왔어요", over: v.actor.node, lift: 26)
+        refreshDuplicates()
+        say("\(v.displayName) 주민이 나왔어요", over: v.actor.node, lift: 30)
         return v
+    }
+
+    private func refreshDuplicates() {
+        var counts: [String: Int] = [:]
+        for v in villagers.values { counts[v.name, default: 0] += 1 }
+        for v in villagers.values { v.duplicate = (counts[v.name] ?? 0) > 1 }
     }
 
     private func projectName(_ cwd: String) -> String {
@@ -863,8 +939,9 @@ final class VillageScene: SKScene {
         order.removeAll { $0 == v.id }
         v.apprentices.forEach { $0.node.removeFromParent() }
         v.actor.node.run(.sequence([.fadeOut(withDuration: 0.6), .removeFromParent()]))
-        v.nameLabel.removeFromParent()
-        v.marker?.removeFromParent()
+        v.tag.removeFromParent()
+        v.leader.removeFromParent()
+        refreshDuplicates()
         onChange?()
     }
 
@@ -921,42 +998,32 @@ final class VillageScene: SKScene {
         var raise: [String: CGFloat] = [:]
         for v in villagers.values.sorted(by: { $0.actor.x < $1.actor.x }) {
             let x = v.actor.x * S
-            level = (x - lastX < 70) ? level + 1 : 0
+            level = (x - lastX < 150) ? level + 1 : 0
             if level > 2 { level = 0 }
-            raise[v.id] = level * 30
+            raise[v.id] = level * 36
             lastX = x
         }
         for v in villagers.values {
             let a = v.actor
             let visible = a.x > -2 && a.x < W
-            let base = CGPoint(x: a.x * S, y: (a.node.position.y + 11) * S + 4 + (raise[v.id] ?? 0))
-            v.nameLabel.position = base
-            v.nameLabel.isHidden = !visible
-
-            let key: String
-            switch v.state {
-            case .waiting: key = "wait"
-            case .done: key = "done"
-            case .thinking: key = "think"
-            default: key = ""
+            let caption = v.prompt.isEmpty ? "" : "“" + (v.prompt.count > 16 ? String(v.prompt.prefix(15)) + "…" : v.prompt) + "”"
+            let key = "\(v.icon)|\(v.displayName)|\(v.state)|\(caption)"
+            if key != v.tagKey {
+                v.tagKey = key
+                v.tag.removeFromParent()
+                v.tag = makeTag(icon: v.icon, name: v.displayName, shirt: v.shirt, state: v.state, caption: caption)
+                ui.addChild(v.tag)
             }
-            if key != v.markerKey {
-                v.marker?.removeFromParent()
-                v.marker = nil
-                v.markerKey = key
-                switch key {
-                case "wait": v.marker = makePill("🙋 승인 필요", bg: skColor(0xf39c12, 0.92), fg: .black, size: 10)
-                case "done": v.marker = makePill("✅ 완료", bg: skColor(0x27ae60, 0.9), size: 10)
-                case "think": v.marker = makePill("💭", bg: SKColor(white: 1, alpha: 0.85), size: 10)
-                default: break
-                }
-                if let m = v.marker { ui.addChild(m) }
-            }
-            if let m = v.marker {
-                m.position = CGPoint(x: base.x, y: base.y + 20)
-                m.isHidden = !visible
-                if key == "wait" { m.alpha = Int(now * 2) % 2 == 0 ? 1 : 0.55 }
-            }
+            let lift = raise[v.id] ?? 0
+            let headY = (a.node.position.y + 11) * S
+            v.tag.position = CGPoint(x: a.x * S, y: headY + 4 + lift)
+            // 이름표가 위로 밀려났으면 옷 색 지시선으로 머리와 잇는다
+            v.leader.isHidden = !visible || lift == 0
+            v.leader.size = CGSize(width: 2, height: max(lift, 1))
+            v.leader.position = CGPoint(x: a.x * S, y: headY + 2 + lift / 2)
+            v.tag.isHidden = !visible
+            v.tag.zPosition = v.state == .waiting ? 2 : (v.state == .done ? 1 : 0)
+            v.tag.alpha = (v.state == .waiting && Int(now * 2) % 2 == 1) ? 0.6 : 1
         }
 
         // 말풍선: 겹치지 않게 위로 쌓고, 화면 밖으로 나가지 않게 한다
@@ -987,8 +1054,8 @@ final class VillageScene: SKScene {
 
     // MARK: 메뉴바용 요약
 
-    var roster: [(name: String, status: String, state: VState)] {
-        order.compactMap { villagers[$0] }.map { ($0.name, $0.statusText, $0.state) }
+    var roster: [(name: String, status: String, state: VState, icon: String, prompt: String, shirt: UInt32)] {
+        order.compactMap { villagers[$0] }.map { ($0.displayName, $0.statusText, $0.state, $0.icon, $0.prompt, $0.shirt) }
     }
 }
 
