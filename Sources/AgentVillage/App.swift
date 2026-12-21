@@ -8,6 +8,8 @@ struct LaunchOptions {
     var scene = SceneOptions()
     var background = false
     var noHarbor = false
+    var awayAfter: Double?
+    var simulateAway: (Double, Double)?
 
     static func parse(_ args: [String]) -> LaunchOptions {
         var o = LaunchOptions()
@@ -22,6 +24,10 @@ struct LaunchOptions {
             case "--bg": o.background = true
             case "--no-harbor": o.noHarbor = true
             case "--no-persist": o.scene.persist = false
+            case "--away-after": o.awayAfter = Double(it.next() ?? "")
+            case "--simulate-away":
+                let parts = (it.next() ?? "").split(separator: ",").compactMap { Double($0) }
+                if parts.count == 2 { o.simulateAway = (parts[0], parts[1]) }
             default: break
             }
         }
@@ -40,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var harbor: DownloadsWatcher?
     var menu: MenuBarController!
     var demo: Demo?
+    var away: AwayWatcher?
     let stripHeight: CGFloat = 150
 
     init(opts: LaunchOptions) {
@@ -74,8 +81,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu = MenuBarController(app: self)
         scene.onChange = { [weak self] in self?.menu.refreshTitle() }
 
-        feed = EventFeed { [weak self] e in self?.scene.handle(e) }
-        feed?.start()
+        if !opts.demo {
+            feed = EventFeed { [weak self] e in self?.scene.handle(e) }
+            feed?.start()
+        }
         if opts.demo {
             demo = Demo(scene: scene)
             demo?.start()
@@ -83,6 +92,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             harbor = DownloadsWatcher { [weak self] c in self?.scene.receive(c) }
             harbor?.start()
         }
+
+        let minutes = UserDefaults.standard.object(forKey: "awayMinutes") as? Double ?? 10
+        away = AwayWatcher(threshold: opts.awayAfter ?? minutes * 60, simulate: opts.simulateAway,
+                           onAway: { [weak self] since in self?.scene.beginAway(since: since) },
+                           onBack: { [weak self] in self?.scene.endAway() })
+        away?.start()
 
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             self?.relayout()
@@ -192,6 +207,12 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             }
         }
         menu.addItem(.separator())
+        if !app.scene.lastSummary.isEmpty {
+            for (i, line) in app.scene.lastSummary.enumerated() {
+                menu.addItem(disabled(i == 0 ? "🧓 " + line : "    " + line))
+            }
+            menu.addItem(.separator())
+        }
         menu.addItem(disabled("도구 사용 \(s.tools) · 마친 일 \(s.turns) · 입항 화물 \(s.downloads)"))
         let crates = CargoKind.allCases.compactMap { k -> String? in
             guard let n = s.crates[k.rawValue], n > 0 else { return nil }

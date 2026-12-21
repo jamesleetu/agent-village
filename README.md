@@ -25,6 +25,14 @@ Dock 바로 위에 사는 작은 픽셀 마을입니다. Claude Code 세션 하�
 그림·영상·문서·꾸러미(zip, dmg)·설계도(코드)는 색이 다른 상자가 되고, 음악 파일이 오면 악사가 내려 광장에서 공연합니다.
 파일은 열지 않고 이름과 크기만 봅니다. 처음 실행하면 macOS가 다운로드 폴더 접근을 물어봅니다.
 
+## 자리 비움 요약
+
+키보드·마우스 입력이 10분 동안 없거나 화면이 잠기면 자리 비움으로 봅니다 (입력 내용은 보지 않고 마지막 입력 뒤 지난 시간만 봄, 권한 불필요).
+자리 비운 동안 쉬거나 일을 마친 주민은 집에 들어가 자고(💤), 일하는 주민과 승인 대기 주민은 밖에 남습니다.
+돌아오면 이장이 요약판을 띄웁니다: 완료한 주민, 지금 승인 대기 중인 주민, 도구 사용·화물·성장. 메뉴바에도 마지막 요약이 남습니다.
+
+기준 시간 바꾸기: `defaults write com.jamesleetu.agentvillage awayMinutes 5`
+
 ## 그 밖에
 
 - 실제 시각에 맞춘 낮과 밤 (밤엔 창문과 대장간에 불이 켜지고 별이 뜸)
@@ -54,4 +62,4 @@ swift build
 .build/debug/AgentVillage --demo --bg --hour 22 --month 4 --snapshot /tmp/v.png --snap-delay 8
 ```
 
-옵션: `--demo`, `--hour H`, `--month M`, `--bg`(하늘색 배경), `--snapshot 경로`, `--snap-delay 초`, `--no-harbor`, `--no-persist`
+옵션: `--demo`, `--hour H`, `--month M`, `--bg`(하늘색 배경), `--snapshot 경로`, `--snap-delay 초`, `--no-harbor`, `--no-persist`, `--away-after 초`, `--simulate-away 시작,끝`(실행 뒤 초)

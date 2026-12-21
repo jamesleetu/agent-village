@@ -235,6 +235,22 @@ final class VillageScene: SKScene {
     private var manifest: [Cargo] = []
     private var cargoQueue: [Cargo] = []
     private var porter: Actor!
+    private var elder: Actor!
+
+    /// 사용자가 자리를 비운 동안 일어난 일.
+    struct AwayLog {
+        var since = Date()
+        var done: [String] = []
+        var asked: [String] = []
+        var tools = 0
+        var cargo = 0
+        var grew: [String] = []
+    }
+    private(set) var awayLog: AwayLog?
+    private(set) var lastSummary: [String] = []
+    private var board: SKNode?
+    /// 이장이 서 있는 자리: 집들 끝, 일터 이름표와 떨어진 곳.
+    private var elderSpot: CGFloat { (houseXs.last ?? 20) + 13 }
     private var porterCarry: Cargo?
     private let carried = SKSpriteNode()
     private var minstrels: [(actor: Actor, playUntil: TimeInterval, leaving: Bool, notes: SKEmitterNode)] = []
@@ -490,6 +506,13 @@ final class VillageScene: SKScene {
         }
         porter.targetX = warehouseDoor
         porter.node.position.x = min(porter.x, pierEnd)
+        if elder == nil {
+            elder = Actor(x: elderSpot, shirt: 0x6c3483, hair: 0xdddddd, skin: C.skins[0], hat: 0x4a235a)
+            elder.speed = 12
+            actors.addChild(elder.node)
+        }
+        elder.targetX = awayLog == nil ? elderSpot : (houseXs.first ?? 20)
+        elder.node.position.x = elder.targetX
         if shipState == .docked { ship.position.x = dockX }
         ship.position.y = 2
         envClock = -10
@@ -534,6 +557,7 @@ final class VillageScene: SKScene {
             setState(v, .thinking)
         case "PreToolUse":
             v.lastTool = e.tool
+            awayLog?.tools += 1
             gain(1)
             store.s.tools += 1
             if e.tool == "Task" || e.tool == "Agent" { addApprentice(v) }
@@ -544,6 +568,7 @@ final class VillageScene: SKScene {
             if e.tool == "Task" || e.tool == "Agent" { removeApprentice(v) }
             if v.state == .waiting || v.state == .away { setState(v, .working(v.lastStation == .gate ? .square : v.lastStation)) }
         case "PermissionRequest":
+            awayLog?.asked.append(v.displayName)
             setState(v, .waiting)
         case "Notification":
             let m = e.message.lowercased()
@@ -552,6 +577,7 @@ final class VillageScene: SKScene {
             v.apprentices.forEach { $0.node.removeFromParent() }
             v.apprentices.removeAll()
             store.s.turns += 1
+            awayLog?.done.append(v.displayName)
             gain(5)
             setState(v, .done)
             v.cheerUntil = now + 3
@@ -620,8 +646,15 @@ final class VillageScene: SKScene {
         return CGFloat((i + 1) / 2) * 6 * (i % 2 == 0 ? -1 : 1)
     }
 
+    /// 자리 비움 중에 집에 들어가 자는 상태인가.
+    func sleepy(_ v: Villager) -> Bool {
+        guard awayLog != nil else { return false }
+        switch v.state { case .idle, .done, .thinking: return true; default: return false }
+    }
+
     private func retarget(_ v: Villager) {
         let a = v.actor
+        if sleepy(v) { a.targetX = v.homeX; return }
         switch v.state {
         case .working(let st):
             a.targetX = (stationX[st] ?? squareX) + slotOffset(v, at: st)
@@ -659,14 +692,93 @@ final class VillageScene: SKScene {
             store.s.stage = st
             store.save()
             layoutWorld()
+            awayLog?.grew.append(Store.stageNames[st])
             festival("마을이 '\(Store.stageNames[st])'(으)로 자랐어요! 🎉")
         }
+    }
+
+    // MARK: 자리 비움
+
+    func beginAway(since: Date) {
+        guard awayLog == nil else { return }
+        awayLog = AwayLog(since: since)
+        board?.removeFromParent()
+        board = nil
+        for v in villagers.values { retarget(v) }
+        elder.targetX = houseXs.first ?? 20
+        onChange?()
+    }
+
+    func endAway() {
+        guard let log = awayLog else { return }
+        awayLog = nil
+        let mins = max(1, Int(Date().timeIntervalSince(log.since) / 60))
+        let dur = mins >= 60 ? "\(mins / 60)시간 \(mins % 60)분" : "\(mins)분"
+        func names(_ xs: [String]) -> String {
+            var seen: [String] = []
+            for x in xs where !seen.contains(x) { seen.append(x) }
+            return seen.count > 3 ? seen.prefix(3).joined(separator: ", ") + " 외 \(seen.count - 3)" : seen.joined(separator: ", ")
+        }
+        var lines = ["🧓 자리 비운 \(dur) 동안"]
+        if !log.done.isEmpty { lines.append("✅ 완료 \(log.done.count)건 — \(names(log.done))") }
+        let waitingNow = roster.filter { $0.state == .waiting }.map(\.name)
+        if !waitingNow.isEmpty { lines.append("🙋 지금 승인 대기 — \(names(waitingNow))") }
+        var misc: [String] = []
+        if log.tools > 0 { misc.append("🔨 도구 \(log.tools)번") }
+        if log.cargo > 0 { misc.append("📦 화물 \(log.cargo)개") }
+        if let g = log.grew.last { misc.append("🎉 '\(g)'(으)로 성장") }
+        if !misc.isEmpty { lines.append(misc.joined(separator: " · ")) }
+        if lines.count == 1 { lines.append("마을은 조용했어요 😴") }
+
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        lastSummary = ["\(f.string(from: log.since))–\(f.string(from: Date())) 자리 비움"] + lines.dropFirst()
+        for v in villagers.values { retarget(v) }
+        elder.targetX = elderSpot
+        showBoard(lines)
+        onChange?()
+    }
+
+    private func showBoard(_ lines: [String]) {
+        board?.removeFromParent()
+        let n = SKNode()
+        var labels: [SKLabelNode] = []
+        for (i, t) in lines.enumerated() {
+            let l = SKLabelNode(text: t)
+            l.fontName = i == 0 ? "AppleSDGothicNeo-Bold" : "AppleSDGothicNeo-Medium"
+            l.fontSize = i == 0 ? 12 : 11
+            l.fontColor = .white
+            l.horizontalAlignmentMode = .left
+            l.verticalAlignmentMode = .center
+            labels.append(l)
+        }
+        let lineH: CGFloat = 16
+        let w = (labels.map(\.frame.width).max() ?? 100) + 20
+        let h = CGFloat(labels.count) * lineH + 10
+        let bg = SKShapeNode(rect: CGRect(x: -w / 2, y: 0, width: w, height: h), cornerRadius: 8)
+        bg.fillColor = SKColor(white: 0.08, alpha: 0.85)
+        bg.strokeColor = skColor(0x6c3483)
+        bg.lineWidth = 2
+        n.addChild(bg)
+        for (i, l) in labels.enumerated() {
+            l.position = CGPoint(x: -w / 2 + 10, y: h - 5 - lineH * (CGFloat(i) + 0.5))
+            n.addChild(l)
+        }
+        // 이장 머리 위, 화면 안쪽에 놓는다
+        let x = min(max(elder.x * S, w / 2 + 6), size.width - w / 2 - 6)
+        n.position = CGPoint(x: x, y: min(15 * S + 8, size.height - h - 4))
+        n.zPosition = 10
+        n.alpha = 0
+        n.run(.sequence([.fadeIn(withDuration: 0.3), .wait(forDuration: 20), .fadeOut(withDuration: 0.6), .removeFromParent()]))
+        ui.addChild(n)
+        board = n
     }
 
     // MARK: 다운로드 항구
 
     func receive(_ c: Cargo) {
         store.s.downloads += 1
+        awayLog?.cargo += 1
         gain(3)
         if shipState == .arriving || shipState == .docked {
             manifest.append(c)
@@ -871,6 +983,15 @@ final class VillageScene: SKScene {
         for v in villagers.values { stepVillager(v, dt) }
         stepHarbor(dt)
         stepMinstrels(dt)
+        if let elder {
+            let walking = elder.walk(dt, now)
+            let home = abs(elder.x - (houseXs.first ?? 20)) < 1 && awayLog != nil
+            elder.node.isHidden = home
+            if !walking && !home {
+                elder.node.texture = elder.textures[board != nil && board?.parent != nil ? .raise : .stand]
+                elder.face(elder.x + 10)
+            }
+        }
 
         if let fire { fire.texture = Sprites.campfireFrames[Int(t * 7) % 3] }
         if let water, !waterFrames.isEmpty { water.texture = waterFrames[Int(t * 1.6) % waterFrames.count] }
@@ -899,11 +1020,17 @@ final class VillageScene: SKScene {
             }
         }
 
+        let asleep = sleepy(v) && a.arrived
+        if a.node.isHidden != asleep {
+            a.node.isHidden = asleep
+            v.apprentices.forEach { $0.node.isHidden = asleep }
+        }
         if a.walk(dt, now) {
             a.node.position.y = 4
             return
         }
         a.node.position.y = 4
+        if asleep { return }
         switch v.state {
         case .working(let st):
             if st == .forge { a.face(a.x + 5) } else if st == .library || st == .workshop { a.face(stationX[st]! - 3) }
@@ -923,7 +1050,7 @@ final class VillageScene: SKScene {
             a.face(squareX)
         case .idle:
             a.node.texture = a.textures[.stand]
-            if now > v.wanderAt {
+            if now > v.wanderAt && awayLog == nil {
                 v.wanderAt = now + Double.random(in: 4...10)
                 a.targetX = squareX + CGFloat.random(in: -24...24)
             }
@@ -1007,11 +1134,12 @@ final class VillageScene: SKScene {
             let a = v.actor
             let visible = a.x > -2 && a.x < W
             let caption = v.prompt.isEmpty ? "" : "“" + (v.prompt.count > 16 ? String(v.prompt.prefix(15)) + "…" : v.prompt) + "”"
-            let key = "\(v.icon)|\(v.displayName)|\(v.state)|\(caption)"
+            let icon = (sleepy(v) && a.arrived) ? "💤" : v.icon
+            let key = "\(icon)|\(v.displayName)|\(v.state)|\(caption)"
             if key != v.tagKey {
                 v.tagKey = key
                 v.tag.removeFromParent()
-                v.tag = makeTag(icon: v.icon, name: v.displayName, shirt: v.shirt, state: v.state, caption: caption)
+                v.tag = makeTag(icon: icon, name: v.displayName, shirt: v.shirt, state: v.state, caption: caption)
                 ui.addChild(v.tag)
             }
             let lift = raise[v.id] ?? 0
