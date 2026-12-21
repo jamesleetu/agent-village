@@ -110,15 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 화면 주사율(최대 120Hz)로 깨어나는 디스플레이 링크 대신, 멈춰 둔 뷰를 우리 타이머로 한 장씩 그린다.
         if !opts.vsync && opts.snapshot == nil {
             scene.manualTick = true
-            // 움직이는 게 있으면 초당 12장, 조용하면 그 절반
-            var odd = false
-            let tick = Timer(timeInterval: 1.0 / Double(opts.fps), repeats: true) { [weak self] _ in
-                guard let self, self.shouldDraw else { return }
-                odd.toggle()
-                if self.scene.busy || odd { self.skView.isPaused = false }
-            }
-            tick.tolerance = 0.02
-            RunLoop.main.add(tick, forMode: .common)
+            updatePause()
         }
 
         // 예전 방식(입력 통째 저장)이나 옛 경로의 훅을 새 도우미 방식으로 바꾼다. 설치된 앱에서만.
@@ -131,7 +123,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         scene.onChange = { [weak self] in self?.menu.refreshTitle() }
 
         if !opts.demo && !opts.quiet {
-            feed = EventFeed { [weak self] e in self?.scene.handle(e) }
+            let logEvents = ProcessInfo.processInfo.environment["AGENTVILLAGE_EVENT_LOG"] != nil
+            let started = Date()
+            feed = EventFeed { [weak self] e in
+                if logEvents { fputs(String(format: "%.2f %@ %@\n", Date().timeIntervalSince(started), e.name, e.session), stderr) }
+                self?.scene.handle(e)
+            }
             feed?.start()
             if chatGuests { startPresence() }
         }
@@ -201,11 +198,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 마을이 보이는가 (숨김, 전체 화면 앱, 화면 잠금, 다른 Space면 아님).
     var shouldDraw: Bool { !opts.paused && panel.isVisible && panel.occlusionState.contains(.visible) }
 
+    private var tick: Timer?
+    private var oddFrame = false
+
     func updatePause() {
         guard opts.snapshot == nil else { return }
-        // 수동 모드에선 타이머가 한 장씩 풀어 주므로 여기선 멈추기만 한다
-        if scene?.manualTick == true { if !shouldDraw { skView.isPaused = true }; return }
-        skView.isPaused = !shouldDraw
+        guard scene?.manualTick == true else { skView.isPaused = !shouldDraw; return }
+        // 보일 때만 타이머를 돌린다. 가려지면 타이머까지 멈춰 앱이 깨어나지 않게 한다.
+        if shouldDraw, tick == nil {
+            // 움직이는 게 있으면 초당 12장, 조용하면 그 절반
+            let t = Timer(timeInterval: 1.0 / Double(opts.fps), repeats: true) { [weak self] _ in
+                guard let self else { return }
+                self.oddFrame.toggle()
+                if self.scene.busy || self.oddFrame { self.skView.isPaused = false }
+            }
+            t.tolerance = 0.02
+            RunLoop.main.add(t, forMode: .common)
+            tick = t
+        } else if !shouldDraw {
+            tick?.invalidate()
+            tick = nil
+            skView.isPaused = true
+        }
     }
 
     func writeSnapshot(to path: String) {

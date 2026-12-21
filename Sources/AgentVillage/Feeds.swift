@@ -2,7 +2,9 @@ import Foundation
 
 enum Paths {
     static let base: URL = {
-        let u = FileManager.default.homeDirectoryForCurrentUser
+        // 시험용: 다른 폴더를 쓴다
+        let u = ProcessInfo.processInfo.environment["AGENTVILLAGE_DATA_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/AgentVillage", isDirectory: true)
         try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
         // 요청 첫 줄 같은 기록이 잠시 머무는 곳이라 본인만 열 수 있게 한다
@@ -71,8 +73,53 @@ final class EventFeed {
         try? fm.removeItem(at: old)
         try? fm.removeItem(at: url)
         offset = 0
-        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.poll() }
-        timer?.tolerance = 0.2
+        // 파일이 커지거나 새로 생길 때만 읽는다. 혹시 놓친 알림에 대비해 10초마다 한 번 더 본다.
+        watch()
+        timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            if self.fileSource == nil { self.watch() }
+            self.poll()
+        }
+        timer?.tolerance = 2
+    }
+
+    private var fileSource: DispatchSourceFileSystemObject?
+    private var dirSource: DispatchSourceFileSystemObject?
+
+    /// 이벤트 파일(덧붙임)과 그 폴더(파일 생성·교체)를 지켜본다.
+    private func watch() {
+        if dirSource == nil {
+            let dfd = open(url.deletingLastPathComponent().path, O_EVTONLY)
+            if dfd >= 0 {
+                let d = DispatchSource.makeFileSystemObjectSource(fileDescriptor: dfd, eventMask: [.write], queue: .main)
+                d.setEventHandler { [weak self] in
+                    guard let self else { return }
+                    if self.fileSource == nil { self.watch() }
+                    self.poll()
+                }
+                d.setCancelHandler { close(dfd) }
+                d.resume()
+                dirSource = d
+            }
+        }
+        guard fileSource == nil else { return }
+        let fd = open(url.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let f = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.extend, .write, .delete, .rename], queue: .main)
+        f.setEventHandler { [weak self, weak f] in
+            guard let self else { return }
+            let ev = f?.data ?? []
+            self.poll()
+            if ev.contains(.delete) || ev.contains(.rename) {
+                // 파일이 옮겨지거나 지워졌으면 새 파일을 다시 지켜본다
+                self.fileSource?.cancel()
+                self.fileSource = nil
+                self.watch()
+            }
+        }
+        f.setCancelHandler { close(fd) }
+        f.resume()
+        fileSource = f
     }
 
     private func poll() {
