@@ -15,6 +15,8 @@ permissions:
 jobs:
   release:
     runs-on: macos-15
+    # 서명 인증서 Secret이 없으면 건너뛴다 (로컬에서 만든 dmg를 직접 올린 경우)
+    if: ${{ vars.CI_RELEASE == 'true' }}
     steps:
       - uses: actions/checkout@v4
 
