@@ -448,6 +448,19 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             i.state = m == mins ? .on : .off
             rsub.addItem(i)
         }
+        if let r = app.reminder {
+            rsub.addItem(.separator())
+            if r.blocked {
+                let open = NSMenuItem(title: "알림이 막혀 있어요. 시스템 설정 열기…", action: #selector(openNotificationSettings), keyEquivalent: "")
+                open.target = self
+                rsub.addItem(open)
+            } else {
+                let t = NSMenuItem(title: "시험 알림 보내기", action: #selector(testReminder), keyEquivalent: "")
+                t.target = self
+                rsub.addItem(t)
+            }
+            r.refreshBlocked()
+        }
         remind.submenu = rsub
         menu.addItem(remind)
 
@@ -532,6 +545,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         if let id = sender.representedObject as? String { app.jump(to: id) }
     }
     @objc private func pickReminder(_ sender: NSMenuItem) { WaitReminder.minutes = sender.tag }
+    @objc private func testReminder() { app.reminder?.sendTest() }
+    @objc private func openNotificationSettings() { WaitReminder.openSettings() }
     @objc private func toggleClicks() { HoverGate.enabled.toggle() }
     @objc private func checkUpdates() { app.updater.checkNow() }
     @objc private func toggleAutoUpdate() { app.updater.automaticallyChecks.toggle() }

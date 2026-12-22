@@ -20,8 +20,14 @@ struct SessionPlace: Equatable {
         bundle = json["bundle"] as? String ?? ""
     }
 
+    var json: [String: Any] {
+        ["tty": tty, "host_pid": Int(hostPID), "agent_pid": Int(agentPID), "bundle": bundle]
+    }
+
     var app: NSRunningApplication? {
-        if hostPID > 1, let a = NSRunningApplication(processIdentifier: hostPID), a.bundleURL != nil { return a }
+        // 앱이 꺼지고 같은 번호를 다른 앱이 쓸 수 있어 번들 ID도 맞는지 본다 (편집기 안 터미널처럼 다르면 번호를 믿는다)
+        if hostPID > 1, let a = NSRunningApplication(processIdentifier: hostPID), a.bundleURL != nil,
+           bundle != "com.apple.Terminal" || a.bundleIdentifier == bundle { return a }
         return bundle.isEmpty ? nil : NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first
     }
 }
