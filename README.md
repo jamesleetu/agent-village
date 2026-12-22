@@ -81,11 +81,18 @@ brew install --cask jamesleetu/tap/agent-village
 앱을 옮기면 다음 실행 때 훅 경로를 스스로 고칩니다.
 터미널에서는 `AgentVillage.app/Contents/MacOS/AgentVillage --install-hooks [claude|codex|all]` / `--uninstall-hooks`. Homebrew로 지우면 훅도 함께 빠집니다.
 
+## 업데이트
+
+앱이 하루에 한 번 새 버전을 확인하고, 있으면 설치할지 묻습니다. 메뉴바 🏘 메뉴의 **업데이트 확인…** 으로 바로 확인할 수 있고, **자동으로 업데이트 확인**을 끄면 자동 확인을 멈춥니다.
+업데이트는 [Sparkle](https://sparkle-project.org)로 GitHub Releases에서 받으며, 서명이 맞을 때만 설치합니다.
+
+0.1.0에는 이 기능이 없어 한 번은 직접 올려야 합니다. `brew update && brew upgrade --cask agent-village`를 실행하거나 최신 dmg로 앱을 바꿉니다.
+
 ## 배포
 
 1. 개인 Apple Developer 계정에서 **Developer ID Application** 인증서를 발급합니다.
-2. 로컬: `xcrun notarytool store-credentials agentvillage` 후 `VERSION=0.1.0 NOTARY_PROFILE=agentvillage scripts/release.sh`
-3. CI: 저장소 Secrets에 `DEVELOPER_ID_P12`(base64), `DEVELOPER_ID_P12_PASSWORD`, `NOTARY_KEY`(App Store Connect API .p8, base64), `NOTARY_KEY_ID`, `NOTARY_ISSUER`를 넣고, 저장소 변수 `CI_RELEASE=true`를 켠 뒤 `v*` 태그를 push합니다. 변수가 없으면 워크플로는 건너뜁니다.
+2. 로컬: `xcrun notarytool store-credentials agentvillage` 후 `VERSION=0.1.1 NOTARY_PROFILE=agentvillage scripts/release.sh`. 업데이트 서명에는 로그인 키체인의 Sparkle 비밀 키를 씁니다. `build/`에 생긴 dmg와 `appcast.xml`을 **둘 다** GitHub Release에 올립니다. `appcast.xml`이 빠지면 설치된 앱이 업데이트를 확인하지 못합니다.
+3. CI: 저장소 Secrets에 `DEVELOPER_ID_P12`(base64), `DEVELOPER_ID_P12_PASSWORD`, `NOTARY_KEY`(App Store Connect API .p8, base64), `NOTARY_KEY_ID`, `NOTARY_ISSUER`, `SPARKLE_KEY`(Sparkle의 `generate_keys -x 파일`로 내보낸 비밀 키)를 넣고, 저장소 변수 `CI_RELEASE=true`를 켠 뒤 `v*` 태그를 push합니다. 변수가 없으면 워크플로는 건너뜁니다.
 4. Release 요약에 나온 sha256으로 `packaging/agent-village.rb`를 tap의 `Casks/`에 반영합니다.
 
 ## 개발

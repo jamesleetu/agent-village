@@ -5,6 +5,9 @@
 #   NOTARY_PROFILE=이름                                  xcrun notarytool store-credentials 로 저장한 프로필
 #   NOTARY_KEY_PATH, NOTARY_KEY_ID, NOTARY_ISSUER        App Store Connect API 키 (CI용)
 # 공증 정보가 없으면 dmg까지만 만들고 공증은 건너뛴다.
+# 업데이트 서명 (Sparkle EdDSA 비밀 키):
+#   SPARKLE_KEY_FILE                                     비밀 키 파일 (CI용). 없으면 로그인 키체인에서 읽는다
+# 결과: build/AgentVillage-$VERSION.dmg, build/appcast.xml (둘 다 GitHub Release에 올린다)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${VERSION:?VERSION 을 지정하세요 (예: VERSION=0.1.0)}"
@@ -32,4 +35,19 @@ else
 fi
 xcrun stapler staple "$DMG"
 spctl --assess --type open --context context:primary-signature -v "$DMG"
+
+# 자동 업데이트 피드. staple로 dmg가 바뀐 뒤에 서명해야 한다.
+REPO=https://github.com/jamesleetu/agent-village
+FEED=$(mktemp -d)
+cp "$DMG" "$FEED/"
+KEY=()
+if [[ -n "${SPARKLE_KEY_FILE:-}" ]]; then KEY=(--ed-key-file "$SPARKLE_KEY_FILE"); fi
+.build/artifacts/sparkle/Sparkle/bin/generate_appcast ${KEY[@]+"${KEY[@]}"} \
+  --download-url-prefix "$REPO/releases/download/v$VERSION/" \
+  --link "$REPO/releases" "$FEED"
+grep -q 'sparkle:edSignature=' "$FEED/appcast.xml" || { echo "appcast에 서명이 없어요. Sparkle 비밀 키를 확인하세요." >&2; exit 1; }
+cp "$FEED/appcast.xml" build/appcast.xml
+echo "만들었어요: build/appcast.xml"
+
+# CI가 마지막 줄에서 sha256을 읽는다
 shasum -a 256 "$DMG"

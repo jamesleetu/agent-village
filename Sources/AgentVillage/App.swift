@@ -67,6 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var demo: Demo?
     var away: AwayWatcher?
     var presence: AppPresenceWatcher?
+    var updater: Updater!
     var chatGuests: Bool {
         get { UserDefaults.standard.object(forKey: "chatGuests") as? Bool ?? true }
         set {
@@ -142,6 +143,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if !upgraded.isEmpty { NSLog("AgentVillage: 훅 갱신 %@", upgraded.map(\.title).joined(separator: ", ")) }
         }
 
+        // 자동 업데이트: 설치된 .app으로 실행했을 때만 (데모·촬영 제외)
+        updater = Updater(enabled: Bundle.main.bundlePath.hasSuffix(".app") && !opts.demo && opts.snapshot == nil)
         menu = MenuBarController(app: self)
         scene.onChange = { [weak self] in self?.menu.refreshTitle() }
 
@@ -428,6 +431,16 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         test.submenu = sub
         menu.addItem(test)
         menu.addItem(.separator())
+        if app.updater.isAvailable {
+            let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+            let check = NSMenuItem(title: "업데이트 확인… (지금 \(v))", action: app.updater.canCheck ? #selector(checkUpdates) : nil, keyEquivalent: "")
+            check.target = self
+            menu.addItem(check)
+            let auto = NSMenuItem(title: "자동으로 업데이트 확인", action: #selector(toggleAutoUpdate), keyEquivalent: "")
+            auto.target = self
+            auto.state = app.updater.automaticallyChecks ? .on : .off
+            menu.addItem(auto)
+        }
         let quit = NSMenuItem(title: "종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quit)
     }
@@ -452,6 +465,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         guard let raw = sender.representedObject as? String, let p = FramePreset(rawValue: raw) else { return }
         app.setPreset(p)
     }
+    @objc private func checkUpdates() { app.updater.checkNow() }
+    @objc private func toggleAutoUpdate() { app.updater.automaticallyChecks.toggle() }
     @objc private func toggleEcoOnBattery() { app.setEcoOnBattery(!FramePreset.ecoOnBattery) }
     @objc private func toggleGuests() { app.chatGuests.toggle() }
     @objc private func toggleHooks(_ sender: NSMenuItem) {

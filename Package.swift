@@ -4,8 +4,17 @@ import PackageDescription
 let package = Package(
     name: "AgentVillage",
     platforms: [.macOS(.v13)],
+    dependencies: [
+        // 자동 업데이트
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.0"),
+    ],
     targets: [
-        .executableTarget(name: "AgentVillage", path: "Sources/AgentVillage"),
+        .executableTarget(
+            name: "AgentVillage",
+            dependencies: [.product(name: "Sparkle", package: "Sparkle")],
+            path: "Sources/AgentVillage",
+            linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
+        ),
         .executableTarget(name: "village-hook", path: "Sources/VillageHook"),
     ]
 )

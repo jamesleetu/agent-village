@@ -10,6 +10,7 @@ cask "agent-village" do
   desc "Pixel village above the Dock that shows your AI coding agents at work"
   homepage "https://github.com/jamesleetu/agent-village"
 
+  auto_updates true
   depends_on macos: :ventura
 
   app "AgentVillage.app"

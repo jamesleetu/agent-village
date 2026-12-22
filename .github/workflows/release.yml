@@ -46,9 +46,13 @@ jobs:
           NOTARY_KEY_BASE64: ${{ secrets.NOTARY_KEY }}
           NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
           NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+          SPARKLE_KEY: ${{ secrets.SPARKLE_KEY }}
         run: |
           export NOTARY_KEY_PATH="$RUNNER_TEMP/notary.p8"
           echo "$NOTARY_KEY_BASE64" | base64 --decode > "$NOTARY_KEY_PATH"
+          export SPARKLE_KEY_FILE="$RUNNER_TEMP/sparkle.key"
+          printf '%s' "$SPARKLE_KEY" > "$SPARKLE_KEY_FILE"
+          set -o pipefail
           scripts/release.sh | tee "$RUNNER_TEMP/release.log"
           echo "SHA256=$(tail -1 "$RUNNER_TEMP/release.log" | awk '{print $1}')" >> "$GITHUB_ENV"
 
@@ -56,8 +60,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v$VERSION" "build/AgentVillage-$VERSION.dmg" \
+          gh release create "v$VERSION" "build/AgentVillage-$VERSION.dmg" build/appcast.xml \
             --title "에이전트 마을 $VERSION" --generate-notes || \
-          gh release upload "v$VERSION" "build/AgentVillage-$VERSION.dmg" --clobber
+          gh release upload "v$VERSION" "build/AgentVillage-$VERSION.dmg" build/appcast.xml --clobber
           echo "### cask 갱신값" >> "$GITHUB_STEP_SUMMARY"
           echo "version \"$VERSION\"  sha256 \"$SHA256\"" >> "$GITHUB_STEP_SUMMARY"

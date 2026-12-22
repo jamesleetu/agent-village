@@ -2,7 +2,7 @@
 # 앱 번들을 만든다.
 #   scripts/bundle.sh                 개발용 (이 Mac 아키텍처, 개발 인증서 또는 ad-hoc 서명)
 #   scripts/bundle.sh --universal     배포용 (arm64+x86_64, Developer ID + hardened runtime 서명)
-# 환경 변수: VERSION (기본 0.1.0), SIGN_ID (서명 인증서 지정)
+# 환경 변수: VERSION (기본 0.1.0), SIGN_ID (서명 인증서 지정), SU_FEED_URL (업데이트 피드, 시험용)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 VERSION="${VERSION:-0.1.0}"
@@ -24,12 +24,16 @@ rm -f "$APP/Contents/MacOS/AgentVillage" "$APP/Contents/MacOS/village-hook"
 cp "$BIN" "$APP/Contents/MacOS/AgentVillage"
 cp "$(dirname "$BIN")/village-hook" "$APP/Contents/MacOS/village-hook"
 
+# Sparkle (자동 업데이트). 실행 파일이 @executable_path/../Frameworks 에서 찾는다.
+mkdir -p "$APP/Contents/Frameworks"
+ditto "$(dirname "$BIN")/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
+
 # 아이콘
 ICONSET=$(mktemp -d)/AppIcon.iconset
 mkdir -p "$ICONSET"
 for s in 16 32 128 256 512; do
-  "$BIN" --export-icon "$ICONSET/icon_${s}x${s}.png" $s
-  "$BIN" --export-icon "$ICONSET/icon_${s}x${s}@2x.png" $((s * 2))
+  "$APP/Contents/MacOS/AgentVillage" --export-icon "$ICONSET/icon_${s}x${s}.png" $s
+  "$APP/Contents/MacOS/AgentVillage" --export-icon "$ICONSET/icon_${s}x${s}@2x.png" $((s * 2))
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 
@@ -49,6 +53,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>LSUIElement</key><true/>
   <key>NSHumanReadableCopyright</key><string>MIT License</string>
+  <key>SUFeedURL</key><string>${SU_FEED_URL:-https://github.com/jamesleetu/agent-village/releases/latest/download/appcast.xml}</string>
+  <key>SUPublicEDKey</key><string>GU+30IGBjp+QUb4UxQLywqWu2Imo1GSccEaxftX5T/I=</string>
+  <key>SUEnableAutomaticChecks</key><true/>
   <key>NSDownloadsFolderUsageDescription</key><string>새로 받은 파일의 이름과 종류를 보고 항구에 배를 띄웁니다. 파일 내용은 열지 않습니다.</string>
 </dict></plist>
 PLIST
@@ -63,13 +70,19 @@ elif [[ $UNIVERSAL == 1 ]]; then
 else
   ID=$(echo "$IDS" | grep "5UZ38DSV47" | head -1 | awk '{print $2}' || true)
 fi
-# 안쪽 도우미를 먼저 서명하고 앱을 서명한다
+# 안쪽부터 서명한다: Sparkle 구성 요소 → 도우미 → 앱 (Sparkle 문서의 순서)
 if [[ $UNIVERSAL == 1 ]]; then
-  codesign --force --options runtime --timestamp --sign "$ID" "$APP/Contents/MacOS/village-hook"
-  codesign --force --options runtime --timestamp --sign "$ID" "$APP"
+  SIGN=(codesign --force --options runtime --timestamp --sign "$ID")
 else
-  codesign --force --sign "${ID:--}" "$APP/Contents/MacOS/village-hook"
-  codesign --force --sign "${ID:--}" "$APP"
+  SIGN=(codesign --force --sign "${ID:--}")
 fi
-codesign --verify --strict "$APP"
+SPK="$APP/Contents/Frameworks/Sparkle.framework/Versions/B"
+"${SIGN[@]}" "$SPK/XPCServices/Installer.xpc"
+"${SIGN[@]}" --preserve-metadata=entitlements "$SPK/XPCServices/Downloader.xpc"
+"${SIGN[@]}" "$SPK/Autoupdate"
+"${SIGN[@]}" "$SPK/Updater.app"
+"${SIGN[@]}" "$APP/Contents/Frameworks/Sparkle.framework"
+"${SIGN[@]}" "$APP/Contents/MacOS/village-hook"
+"${SIGN[@]}" "$APP"
+codesign --verify --deep --strict "$APP"
 echo "만들었어요: $APP (버전 $VERSION, 서명: ${ID:-ad-hoc})"
