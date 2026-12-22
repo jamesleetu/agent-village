@@ -37,6 +37,7 @@ struct HookEvent {
     var message: String
     var prompt = ""
     var place = SessionPlace()
+    var commit = false
 
     init?(json: [String: Any]) {
         guard let name = json["hook_event_name"] as? String,
@@ -48,6 +49,7 @@ struct HookEvent {
         message = json["message"] as? String ?? ""
         prompt = json["prompt"] as? String ?? ""
         place = SessionPlace(json: json)
+        commit = json["commit"] as? Bool ?? false
     }
 
     init(name: String, session: String, cwd: String, tool: String = "", message: String = "", prompt: String = "") {
@@ -272,6 +274,8 @@ struct VillageState: Codable {
     var sessions = 0
     var crates: [String: Int] = [:]
     var stage = 0
+    /// 성벽을 쌓은 커밋 수. 이 값이 없는 예전 저장 파일도 읽히도록 옵셔널로 둔다.
+    var commits: Int?
 }
 
 final class Store {

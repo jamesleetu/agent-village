@@ -268,6 +268,7 @@ final class VillageScene: SKScene {
         var done: [String] = []
         var asked: [String] = []
         var tools = 0
+        var commits = 0
         var cargo = 0
         var grew: [String] = []
     }
@@ -286,6 +287,7 @@ final class VillageScene: SKScene {
     private var envClock: TimeInterval = -10
     private var builtSeason: Season?
     private var builtStage = -1
+    private var wallNode: SKSpriteNode?
 
     init(size: CGSize, store: Store, opts: SceneOptions) {
         self.store = store
@@ -403,6 +405,9 @@ final class VillageScene: SKScene {
         pier.zPosition = 7
         statics.addChild(pier)
         occupied.append(waterFrom - 4...W)
+
+        wallNode = nil
+        rebuildWall()
 
         // 마을 입구
         _ = place(Sprites.gate(), x: 5)
@@ -603,6 +608,7 @@ final class VillageScene: SKScene {
             setState(v, st == .gate ? .away : .working(st))
         case "PostToolUse", "PostToolUseFailure":
             if e.agent == .claude && (e.tool == "Task" || e.tool == "Agent") { removeApprentice(v) }
+            if e.commit { buildWall(by: v) }
             if v.state == .waiting || v.state == .away { setState(v, .working(v.lastStation == .gate ? .square : v.lastStation)) }
         case "PermissionRequest":
             awayLog?.asked.append(v.displayName)
@@ -754,6 +760,46 @@ final class VillageScene: SKScene {
         a.node.run(.sequence([.fadeOut(withDuration: 0.4), .removeFromParent()]))
     }
 
+    var wall: Wall { Wall(commits: store.s.commits ?? 0) }
+
+    /// 집과 일터 뒤로 물가까지 이어지는 성벽.
+    private func rebuildWall() {
+        wallNode?.removeFromParent()
+        wallNode = nil
+        let width = Int(waterFrom) - 4
+        guard wall.commits > 0, width > Wall.slots else { return }
+        let n = SKSpriteNode(texture: wall.texture(width: width, winter: season == .winter))
+        n.anchorPoint = .zero
+        n.position = CGPoint(x: 0, y: 4)
+        n.zPosition = -5
+        statics.addChild(n)
+        wallNode = n
+        envClock = -10   // 밤이면 바로 어둡게 물들인다
+    }
+
+    /// 커밋 하나로 성벽 한 칸을 쌓는다.
+    private func buildWall(by v: Villager) {
+        awayLog?.commits += 1
+        gain(3)
+        let before = wall
+        store.s.commits = before.commits + 1
+        let after = wall
+        guard !before.isFinished else {
+            say("🧱 커밋 \(after.commits)개째!", over: v.actor.node, lift: 30)
+            return
+        }
+        rebuildWall()
+        // 쌓은 칸에서 먼지가 인다
+        let slot = before.commits % Wall.slots
+        confetti(at: CGPoint(x: Wall.center(of: slot, width: waterFrom - 4), y: 12))
+        if slot == Wall.slots - 1 {
+            store.save()
+            festival("\(Wall.names[before.level]) 완성! 커밋 \(after.commits)개로 쌓았어요 🏰")
+        } else {
+            say("🧱 \(after.title)", over: v.actor.node, lift: 30)
+        }
+    }
+
     private func gain(_ n: Int) {
         store.s.xp += n
         let st = store.computedStage
@@ -794,6 +840,7 @@ final class VillageScene: SKScene {
         if !waitingNow.isEmpty { lines.append("🙋 지금 승인 대기 — \(names(waitingNow))") }
         var misc: [String] = []
         if log.tools > 0 { misc.append("🔨 도구 \(log.tools)번") }
+        if log.commits > 0 { misc.append("🧱 커밋 \(log.commits)개") }
         if log.cargo > 0 { misc.append("📦 화물 \(log.cargo)개") }
         if let g = log.grew.last { misc.append("🎉 '\(g)'(으)로 성장") }
         if !misc.isEmpty { lines.append(misc.joined(separator: " · ")) }

@@ -21,6 +21,13 @@ Dock 바로 위에 사는 작은 픽셀 마을입니다. Claude Code·Codex 세�
 
 이름표는 작업 폴더 이름입니다. 메뉴바 🏘 아이콘에 승인 대기·완료 수가 뜨고, 메뉴에서 주민별 현황을 볼 수 있습니다.
 
+## 커밋으로 쌓는 성벽
+
+에이전트가 git 커밋을 하면 마을 뒤에 성벽이 한 칸 쌓입니다. 60칸을 채우면 축제가 열리고, 다음 커밋부터 더 튼튼한 성벽으로 다시 쌓습니다.
+나무 울타리, 돌담, 망루 성벽 순서이며 커밋 180개면 완성됩니다. 지금까지 쌓은 칸은 메뉴에서 볼 수 있습니다.
+
+Claude Code와 Codex가 셸 명령으로 만든 커밋만 셉니다. 터미널에서 직접 한 커밋과 `--amend`는 세지 않습니다.
+
 ## 부르는 주민에게 가기
 
 🙋 승인 대기나 ✅ 완료 주민을 마을에서 누르면 그 세션이 있는 창이 앞으로 나옵니다. 주민 위에 커서를 잠깐 멈추면 이름표가 커지고 손 모양 커서로 바뀌며, 그때만 클릭을 받습니다. 그냥 지나가며 누른 클릭은 아래 창으로 갑니다. 메뉴 **마을에서 주민 누르기**로 끌 수 있습니다. 메뉴바 목록에서는 모든 주민을 누를 수 있습니다.
@@ -82,7 +89,7 @@ brew install --cask jamesleetu/tap/agent-village
 처음 실행하면 안내 창에서 **Claude Code·Codex 연결**과 **로그인할 때 열기**를 켤 수 있습니다. 나중에는 메뉴바 🏘 메뉴에서 바꿉니다.
 
 연결은 `~/.claude/settings.json`에 훅을 추가합니다. 다른 훅과 설정은 그대로 두고, 처음 한 번 `settings.json.bak-agentvillage` 백업을 남깁니다.
-훅은 앱 안의 작은 도우미 `village-hook`을 부릅니다. 도우미는 이벤트 이름, 세션, 작업 폴더, 도구 이름, 요청 첫 줄(최대 120자), 알림 문구 첫 줄(최대 200자), 창을 찾기 위한 터미널 장치 이름과 앱 정보(프로세스 번호, 번들 ID)만 골라
+훅은 앱 안의 작은 도우미 `village-hook`을 부릅니다. 도우미는 이벤트 이름, 세션, 작업 폴더, 도구 이름, 요청 첫 줄(최대 120자), 알림 문구 첫 줄(최대 200자), 창을 찾기 위한 터미널 장치 이름과 앱 정보(프로세스 번호, 번들 ID), git 커밋을 했는지 여부만 골라
 `~/Library/Application Support/AgentVillage/events.jsonl`(본인만 읽기 가능)에 한 줄로 남기고, 코드·명령 결과는 저장하지 않습니다.
 마을은 읽은 기록을 지웁니다. 앱이 꺼져 있거나 지워져도 에이전트 동작에는 영향이 없습니다.
 앱을 옮기면 다음 실행 때 훅 경로를 스스로 고칩니다.
@@ -110,4 +117,4 @@ swift build
 .build/debug/AgentVillage --demo --bg --hour 22 --month 4 --snapshot /tmp/v.png --snap-delay 8
 ```
 
-옵션: `--demo`, `--hour H`, `--month M`, `--bg`(하늘색 배경), `--snapshot 경로`, `--snap-delay 초`, `--no-harbor`, `--no-persist`, `--away-after 초`, `--remind-after 초`(승인 대기 알림까지), `--hover-test`(커서 멈춤과 클릭 흉내), `--simulate-away 시작,끝`(실행 뒤 초), `--quiet`(실제 이벤트 무시), `--fps N`, `--vsync`, `--paused` (측정용. 환경 변수 `AGENTVILLAGE_FPS_LOG=1` 프레임 수, `AGENTVILLAGE_EVENT_LOG=1` 받은 이벤트, `AGENTVILLAGE_DATA_DIR` 데이터 폴더). 홍보 촬영: `--promo`(Claude·Codex·대화 앱 섞인 데모, 비 없음), `--stage 0~4`(자란 마을로 시작), `--record 폴더 --record-secs 초 --record-fps 장`(프레임 PNG 연속 저장)
+옵션: `--demo`, `--hour H`, `--month M`, `--bg`(하늘색 배경), `--snapshot 경로`, `--snap-delay 초`, `--no-harbor`, `--no-persist`, `--away-after 초`, `--remind-after 초`(승인 대기 알림까지), `--hover-test`(커서 멈춤과 클릭 흉내), `--simulate-away 시작,끝`(실행 뒤 초), `--quiet`(실제 이벤트 무시), `--fps N`, `--vsync`, `--paused` (측정용. 환경 변수 `AGENTVILLAGE_FPS_LOG=1` 프레임 수, `AGENTVILLAGE_EVENT_LOG=1` 받은 이벤트, `AGENTVILLAGE_DATA_DIR` 데이터 폴더). 홍보 촬영: `--promo`(Claude·Codex·대화 앱 섞인 데모, 비 없음), `--stage 0~4`(자란 마을로 시작), `--commits N`(커밋 N개만큼 쌓은 성벽으로 시작), `--record 폴더 --record-secs 초 --record-fps 장`(프레임 PNG 연속 저장)

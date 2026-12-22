@@ -17,6 +17,7 @@ struct LaunchOptions {
     var vsync = false   // 측정용: 예전처럼 화면 주사율 루프로 그린다
     var simulateAway: (Double, Double)?
     var stage: Int?          // 홍보·시험용: 이 단계까지 자란 마을로 시작
+    var commits: Int?        // 홍보·시험용: 이만큼 커밋한 성벽으로 시작
     var promo = false        // 홍보용 데모: Claude·Codex·대화 앱 손님이 섞여 나온다
     var record: String?      // 이 폴더에 프레임 PNG를 연속 저장하고 끝낸다
     var recordSecs: Double = 20
@@ -30,6 +31,7 @@ struct LaunchOptions {
             case "--demo": o.demo = true
             case "--promo": o.demo = true; o.promo = true; o.scene.noRain = true
             case "--stage": o.stage = Int(it.next() ?? "")
+            case "--commits": o.commits = Int(it.next() ?? "")
             case "--record": o.record = it.next()
             case "--record-secs": o.recordSecs = Double(it.next() ?? "") ?? 20
             case "--record-fps": o.recordFPS = Double(it.next() ?? "") ?? 24
@@ -98,6 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             store.s.stage = st
             store.s.crates = ["image": 14, "doc": 9, "audio": 5, "video": 4, "app": 3]
         }
+        if let n = opts.commits, !opts.scene.persist { store.s.commits = max(0, n) }
         super.init()
     }
 
@@ -414,6 +417,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             guard let n = s.crates[k.rawValue], n > 0 else { return nil }
             return "\(k.icon)\(n)"
         }
+        menu.addItem(disabled(app.scene.wall.commits == 0 ? "성벽: 커밋하면 한 칸씩 쌓여요" : "🧱 \(app.scene.wall.title) · 커밋 \(app.scene.wall.commits)개"))
         if !crates.isEmpty { menu.addItem(disabled("창고: " + crates.joined(separator: " "))) }
         menu.addItem(.separator())
 
@@ -666,7 +670,9 @@ final class Demo {
                 self.send(HookEvent(name: "UserPromptSubmit", session: id, cwd: cwd), agent)
             } else {
                 let tool = self.tools.randomElement()!
-                self.send(HookEvent(name: "PostToolUse", session: id, cwd: cwd, tool: tool), agent)
+                var done = HookEvent(name: "PostToolUse", session: id, cwd: cwd, tool: tool)
+                done.commit = tool == "Bash" && Bool.random()
+                self.send(done, agent)
                 self.send(HookEvent(name: "PreToolUse", session: id, cwd: cwd, tool: tool), agent)
             }
         }
