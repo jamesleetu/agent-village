@@ -56,6 +56,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>SUFeedURL</key><string>${SU_FEED_URL:-https://github.com/jamesleetu/agent-village/releases/latest/download/appcast.xml}</string>
   <key>SUPublicEDKey</key><string>GU+30IGBjp+QUb4UxQLywqWu2Imo1GSccEaxftX5T/I=</string>
   <key>SUEnableAutomaticChecks</key><true/>
+  <key>NSAppleEventsUsageDescription</key><string>주민을 누르면 그 세션이 있는 터미널 탭을 찾아 앞으로 가져옵니다.</string>
   <key>NSDownloadsFolderUsageDescription</key><string>새로 받은 파일의 이름과 종류를 보고 항구에 배를 띄웁니다. 파일 내용은 열지 않습니다.</string>
 </dict></plist>
 PLIST
@@ -83,6 +84,7 @@ SPK="$APP/Contents/Frameworks/Sparkle.framework/Versions/B"
 "${SIGN[@]}" "$SPK/Updater.app"
 "${SIGN[@]}" "$APP/Contents/Frameworks/Sparkle.framework"
 "${SIGN[@]}" "$APP/Contents/MacOS/village-hook"
-"${SIGN[@]}" "$APP"
+# 터미널 탭을 고르는 Apple 이벤트는 hardened runtime에서 이 권한이 있어야 한다
+"${SIGN[@]}" --entitlements packaging/AgentVillage.entitlements "$APP"
 codesign --verify --deep --strict "$APP"
 echo "만들었어요: $APP (버전 $VERSION, 서명: ${ID:-ad-hoc})"

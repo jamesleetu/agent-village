@@ -9,6 +9,8 @@ struct LaunchOptions {
     var background = false
     var noHarbor = false
     var awayAfter: Double?
+    var hoverTest = false      // 시험용: 커서가 부르는 주민 위에 있는 것처럼 하고 누른다
+    var remindAfter: Double?   // 시험용: 승인 대기 알림까지 초
     var quiet = false   // 실제 이벤트를 받지 않는다 (측정용)
     var fps: Int?      // 지정하면 메뉴 설정 대신 이 값을 쓴다 (측정용)
     var paused = false
@@ -43,6 +45,8 @@ struct LaunchOptions {
             case "--paused": o.paused = true
             case "--vsync": o.vsync = true
             case "--away-after": o.awayAfter = Double(it.next() ?? "")
+            case "--hover-test": o.hoverTest = true
+            case "--remind-after": o.remindAfter = Double(it.next() ?? "")
             case "--simulate-away":
                 let parts = (it.next() ?? "").split(separator: ",").compactMap { Double($0) }
                 if parts.count == 2 { o.simulateAway = (parts[0], parts[1]) }
@@ -59,7 +63,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let opts: LaunchOptions
     let store: Store
     var panel: NSPanel!
-    var skView: SKView!
+    var skView: VillageView!
+    var reminder: WaitReminder?
+    var hover: HoverGate!
     var scene: VillageScene!
     var feed: EventFeed?
     var harbor: DownloadsWatcher?
@@ -106,7 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         applyLevel()
 
-        skView = SKView(frame: NSRect(origin: .zero, size: frame.size))
+        skView = VillageView(frame: NSRect(origin: .zero, size: frame.size))
         skView.allowsTransparency = true
         // 픽셀 마을은 초당 12장이면 충분하다. 늘 켜 두는 앱이라 전력을 아낀다.
         skView.preferredFramesPerSecond = opts.fps ?? 12
@@ -116,6 +122,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         scene = VillageScene(size: frame.size, store: store, opts: opts.scene)
         if opts.background { scene.backgroundColor = NSColor(calibratedRed: 0.55, green: 0.72, blue: 0.9, alpha: 1) }
         skView.presentScene(scene)
+        hover = HoverGate(panel: panel, view: skView, scene: scene) { [weak self] id in self?.jump(to: id) }
+        if opts.hoverTest { startHoverTest() }
         panel.orderFrontRegardless()
         if UserDefaults.standard.bool(forKey: "hidden") { panel.orderOut(nil) }
 
@@ -149,6 +157,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         scene.onChange = { [weak self] in self?.menu.refreshTitle() }
 
         if !opts.demo && !opts.quiet {
+            reminder = WaitReminder(scene: scene, enabled: Bundle.main.bundlePath.hasSuffix(".app"), after: opts.remindAfter)
+            scene.onWaitOver = { [weak self] id in self?.reminder?.clear([id]) }
             let logEvents = ProcessInfo.processInfo.environment["AGENTVILLAGE_EVENT_LOG"] != nil
             let started = Date()
             feed = EventFeed { [weak self] e in
@@ -205,6 +215,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         skView.frame = NSRect(origin: .zero, size: f.size)
     }
 
+    /// 실제 커서를 움직이지 않고 멈춤 → 표시 → 클릭 → 풀림을 차례로 돌려 본다.
+    private func startHoverTest() {
+        hover.mouse = { [weak self] in
+            guard let self, let v = self.scene.villagers.values.first(where: { $0.state == .waiting }) else { return .zero }
+            v.actor.node.position.x = v.actor.targetX   // 걸어가는 시간을 기다리지 않는다
+            let p = self.skView.convert(CGPoint(x: v.actor.x * self.scene.S, y: 25), from: self.scene)
+            return self.panel.convertPoint(toScreen: self.skView.convert(p, to: nil))
+        }
+        var was = false
+        Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.hover.update()
+            guard self.hover.armed != was else { return }
+            was = self.hover.armed
+            print("hover armed=\(was) passThrough=\(self.panel.ignoresMouseEvents)")
+            guard was else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                if let path = self.opts.snapshot { self.writeSnapshot(to: path + ".hover.png") }
+                let at = self.panel.convertPoint(fromScreen: self.hover.mouse())
+                if let e = NSEvent.mouseEvent(with: .leftMouseDown, location: at, modifierFlags: [], timestamp: 0, windowNumber: self.panel.windowNumber,
+                                              context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { self.panel.sendEvent(e) }
+            }
+        }
+    }
+
+    func jump(to id: String) {
+        if opts.hoverTest { print("jump \(id)") }
+        guard let v = scene.villagers[id] else { return }
+        if !Jump.to(v.place) { scene.say("창을 찾지 못했어요", over: v.actor.node, lift: 30) }
+    }
+
     var alwaysOnTop: Bool {
         get { UserDefaults.standard.object(forKey: "alwaysOnTop") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "alwaysOnTop"); applyLevel() }
@@ -258,13 +299,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 tick = t
             }
         }
-        if shouldDraw { skView.isPaused = false } else { skView.isPaused = true }
+        if shouldDraw { skView.isPaused = false } else { skView.isPaused = true; hover.release() }
     }
 
     private func onTick() {
         // 보임 상태가 바뀌었는데 알림이 안 왔으면 여기서 맞춘다
         if shouldDraw != (tickInterval < 0.5) { updatePause(); return }
         guard shouldDraw else { return }
+        hover.update()
         // 움직이는 게 있으면 초당 12장, 조용하면 그 절반
         oddFrame.toggle()
         if scene.busy || oddFrame { skView.isPaused = false }
@@ -341,7 +383,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             menu.addItem(disabled("주민 없음 — Claude Code를 실행하면 나와요"))
         } else {
             for v in roster {
-                let item = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+                let canJump = app.scene.villagers[v.id]?.place.isEmpty == false
+                let item = NSMenuItem(title: "", action: canJump ? #selector(jumpTo(_:)) : nil, keyEquivalent: "")
+                item.target = self
+                item.representedObject = v.id
                 let text = NSMutableAttributedString(
                     string: "\(v.icon) \(v.name)  ",
                     attributes: [.font: NSFont.boldSystemFont(ofSize: 13)])
@@ -353,7 +398,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
                 }
                 item.attributedTitle = text
                 item.image = swatch(v.shirt)
-                item.isEnabled = false
+                item.isEnabled = canJump
                 menu.addItem(item)
             }
         }
@@ -392,6 +437,24 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         }
         frames.submenu = fsub
         menu.addItem(frames)
+
+        let mins = WaitReminder.minutes
+        let remind = NSMenuItem(title: "승인 대기 알림: \(mins == 0 ? "끔" : "\(mins)분 뒤")", action: nil, keyEquivalent: "")
+        let rsub = NSMenu()
+        for m in WaitReminder.choices {
+            let i = NSMenuItem(title: m == 0 ? "끔" : "\(m)분 넘게 기다리면", action: #selector(pickReminder(_:)), keyEquivalent: "")
+            i.target = self
+            i.tag = m
+            i.state = m == mins ? .on : .off
+            rsub.addItem(i)
+        }
+        remind.submenu = rsub
+        menu.addItem(remind)
+
+        let clicks = NSMenuItem(title: "마을에서 주민 누르기", action: #selector(toggleClicks), keyEquivalent: "")
+        clicks.target = self
+        clicks.state = HoverGate.enabled ? .on : .off
+        menu.addItem(clicks)
 
         let top = NSMenuItem(title: "다른 창 위에 항상 표시", action: #selector(toggleTop), keyEquivalent: "")
         top.target = self
@@ -465,6 +528,11 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         guard let raw = sender.representedObject as? String, let p = FramePreset(rawValue: raw) else { return }
         app.setPreset(p)
     }
+    @objc private func jumpTo(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? String { app.jump(to: id) }
+    }
+    @objc private func pickReminder(_ sender: NSMenuItem) { WaitReminder.minutes = sender.tag }
+    @objc private func toggleClicks() { HoverGate.enabled.toggle() }
     @objc private func checkUpdates() { app.updater.checkNow() }
     @objc private func toggleAutoUpdate() { app.updater.automaticallyChecks.toggle() }
     @objc private func toggleEcoOnBattery() { app.setEcoOnBattery(!FramePreset.ecoOnBattery) }

@@ -13,7 +13,11 @@ let package = Package(
             name: "AgentVillage",
             dependencies: [.product(name: "Sparkle", package: "Sparkle")],
             path: "Sources/AgentVillage",
-            linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
+            linkerSettings: [
+                .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"]),
+                // swift build 결과를 번들 없이 바로 실행할 때
+                .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path"], .when(configuration: .debug)),
+            ]
         ),
         .executableTarget(name: "village-hook", path: "Sources/VillageHook"),
     ]

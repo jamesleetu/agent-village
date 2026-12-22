@@ -79,6 +79,10 @@ final class Villager {
     var number = 1
     var prompt = ""
     var duplicate = false
+    var place = SessionPlace()
+    /// 승인을 기다리기 시작한 때와, 이번 기다림을 이미 알렸는지
+    var waitingSince: Date?
+    var reminded = false
 
     let agent: AgentKind
 
@@ -131,8 +135,8 @@ final class Villager {
         case .idle: agent.isChatApp ? "앱 켜 둠 — 쉬는 중" : "광장에서 쉬는 중"
         case .thinking: agent.isChatApp ? "대화하는 중" : "궁리하는 중"
         case .working(let s): "\(s.title)에서 \(lastTool)"
-        case .waiting: "승인 필요 — 터미널을 확인해 주세요"
-        case .done: "일 마침 — 결과를 확인해 주세요"
+        case .waiting: "승인 필요 — 누르면 그 창으로 가요"
+        case .done: "일 마침 — 누르면 그 창으로 가요"
         case .away: "먼 길에서 \(lastTool)"
         case .leaving: "집으로 돌아가는 중"
         }
@@ -145,7 +149,7 @@ func circled(_ n: Int) -> String {
 }
 
 /// 이름표: 위는 옷 색 테두리의 이름 알약(상태 아이콘 포함), 아래는 마지막 요청 한 줄.
-func makeTag(icon: String, name: String, shirt: UInt32, state: VState, caption: String) -> SKNode {
+func makeTag(icon: String, name: String, shirt: UInt32, state: VState, caption: String, hovered: Bool = false) -> SKNode {
     let n = SKNode()
     let bg: SKColor, fg: SKColor
     var text = "\(icon) \(name)"
@@ -154,17 +158,19 @@ func makeTag(icon: String, name: String, shirt: UInt32, state: VState, caption: 
     case .done: bg = skColor(0x27ae60, 0.95); fg = .white; text += " · 완료"
     default: bg = SKColor(white: 0.1, alpha: 0.8); fg = .white
     }
+    if hovered { text = "\(icon) \(name) · 눌러서 창으로 가기" }
     let label = SKLabelNode(text: text)
     label.fontName = "AppleSDGothicNeo-Bold"; label.fontSize = 11; label.fontColor = fg
     label.verticalAlignmentMode = .center; label.horizontalAlignmentMode = .center
     let w = label.frame.width + 14, h: CGFloat = 18
     let pill = SKShapeNode(rectOf: CGSize(width: w, height: h), cornerRadius: h / 2)
     pill.fillColor = bg
-    pill.strokeColor = skColor(shirt)
-    pill.lineWidth = 2
+    pill.strokeColor = hovered ? .white : skColor(shirt)
+    pill.lineWidth = hovered ? 3 : 2
     let top = SKNode()
     top.position = CGPoint(x: 0, y: caption.isEmpty ? 9 : 22)
     top.addChild(pill); top.addChild(label)
+    if hovered { top.setScale(1.12) }
     n.addChild(top)
     if !caption.isEmpty {
         for (dx, dy, color) in [(CGFloat(1), CGFloat(-1), SKColor(white: 0, alpha: 0.75)), (0, 0, SKColor(white: 1, alpha: 0.95))] {
@@ -566,6 +572,7 @@ final class VillageScene: SKScene {
         }
         let v = ensureVillager(e)
         v.lastEvent = Date()
+        if !e.place.isEmpty { v.place = e.place }
         switch e.name {
         case "SessionStart":
             break
@@ -665,8 +672,40 @@ final class VillageScene: SKScene {
     }
 
     private func setState(_ v: Villager, _ s: VState) {
+        if s != .waiting {
+            if v.reminded { onWaitOver?(v.id) }
+            v.waitingSince = nil
+            v.reminded = false
+        } else if v.waitingSince == nil {
+            v.waitingSince = Date()
+        }
         v.state = s
         retarget(v)
+    }
+
+    /// 커서가 머물러 누를 수 있게 된 주민.
+    var hovered: String?
+
+    /// 알림을 보낸 기다림이 끝났을 때.
+    var onWaitOver: ((String) -> Void)?
+
+    /// 승인을 받아 이미 일하고 있는 주민을 일터로 돌려보낸다.
+    func resumeWork(_ v: Villager) {
+        setState(v, v.lastStation == .gate ? .away : .working(v.lastStation))
+        onChange?()
+    }
+
+    /// 이 자리에서 눌러 갈 수 있는 주민. 아래 창을 가리지 않게 부르는 주민(🙋, ✅)만 클릭을 받는다.
+    func callingVillager(at p: CGPoint) -> Villager? {
+        villagers.values
+            .filter { ($0.state == .waiting || $0.state == .done) && !$0.place.isEmpty && !$0.tag.isHidden && !sleepy($0) }
+            .sorted { $0.tag.zPosition > $1.tag.zPosition }
+            .first { v in
+                let body = CGRect(x: (v.actor.x - 4) * S, y: v.actor.node.position.y * S, width: 8 * S, height: 12 * S)
+                // 요청 글귀는 빼고 이름 알약만 받는다
+                let pill = v.tag.children.first?.calculateAccumulatedFrame().offsetBy(dx: v.tag.position.x, dy: v.tag.position.y)
+                return body.contains(p) || pill?.contains(p) == true
+            }
     }
 
     private func slotOffset(_ v: Villager, at station: Station) -> CGFloat {
@@ -1188,11 +1227,11 @@ final class VillageScene: SKScene {
             let visible = a.x > -2 && a.x < W
             let caption = v.prompt.isEmpty ? "" : "“" + (v.prompt.count > 16 ? String(v.prompt.prefix(15)) + "…" : v.prompt) + "”"
             let icon = (sleepy(v) && a.arrived) ? "💤" : v.icon
-            let key = "\(icon)|\(v.displayName)|\(v.state)|\(caption)"
+            let key = "\(icon)|\(v.displayName)|\(v.state)|\(caption)|\(hovered == v.id)"
             if key != v.tagKey {
                 v.tagKey = key
                 v.tag.removeFromParent()
-                v.tag = makeTag(icon: icon, name: v.displayName, shirt: v.shirt, state: v.state, caption: caption)
+                v.tag = makeTag(icon: icon, name: v.displayName, shirt: v.shirt, state: v.state, caption: caption, hovered: hovered == v.id)
                 ui.addChild(v.tag)
             }
             let lift = raise[v.id] ?? 0
@@ -1203,8 +1242,8 @@ final class VillageScene: SKScene {
             v.leader.size = CGSize(width: 2, height: max(lift, 1))
             v.leader.position = CGPoint(x: a.x * S, y: headY + 2 + lift / 2)
             v.tag.isHidden = !visible
-            v.tag.zPosition = v.state == .waiting ? 2 : (v.state == .done ? 1 : 0)
-            v.tag.alpha = (v.state == .waiting && Int(now * 2) % 2 == 1) ? 0.6 : 1
+            v.tag.zPosition = hovered == v.id ? 3 : v.state == .waiting ? 2 : (v.state == .done ? 1 : 0)
+            v.tag.alpha = (v.state == .waiting && hovered != v.id && Int(now * 2) % 2 == 1) ? 0.6 : 1
         }
 
         // 말풍선: 겹치지 않게 위로 쌓고, 화면 밖으로 나가지 않게 한다
@@ -1235,8 +1274,8 @@ final class VillageScene: SKScene {
 
     // MARK: 메뉴바용 요약
 
-    var roster: [(name: String, status: String, state: VState, icon: String, prompt: String, shirt: UInt32, agent: AgentKind)] {
-        order.compactMap { villagers[$0] }.map { ($0.displayName, $0.statusText, $0.state, $0.icon, $0.prompt, $0.shirt, $0.agent) }
+    var roster: [(id: String, name: String, status: String, state: VState, icon: String, prompt: String, shirt: UInt32, agent: AgentKind)] {
+        order.compactMap { villagers[$0] }.map { ($0.id, $0.displayName, $0.statusText, $0.state, $0.icon, $0.prompt, $0.shirt, $0.agent) }
     }
 }
 

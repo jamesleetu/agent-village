@@ -46,6 +46,7 @@ final class AppPresenceWatcher {
         guard let kind = Self.apps[id] else { return }
         var e = HookEvent(name: name, session: "app:" + id, cwd: "/" + kind.title)
         e.agent = kind
+        e.place = SessionPlace(bundle: id)
         onEvent(e)
     }
 

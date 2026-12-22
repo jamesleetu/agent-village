@@ -18,6 +18,27 @@ var out: [String: Any] = ["agent": agent]
 for key in ["hook_event_name", "session_id", "cwd", "tool_name"] {
     if let v = obj[key] as? String { out[key] = String(v.prefix(400)) }
 }
+// 세션이 어느 창에 있는지: 부모 프로세스를 거슬러 올라가 에이전트, 터미널 장치, 맨 위 앱을 찾는다
+func process(_ pid: pid_t) -> (parent: pid_t, tty: dev_t, name: String)? {
+    var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+    var info = kinfo_proc()
+    var size = MemoryLayout<kinfo_proc>.stride
+    guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
+    let name = withUnsafePointer(to: &info.kp_proc.p_comm) {
+        $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXCOMLEN) + 1) { String(cString: $0) }
+    }
+    return (info.kp_eproc.e_ppid, info.kp_eproc.e_tdev, name)
+}
+var pid = getppid()
+for _ in 0..<32 {
+    guard pid > 1, let p = process(pid) else { break }
+    if out["agent_pid"] == nil, !["sh", "bash", "zsh", "dash", "fish"].contains(p.name) { out["agent_pid"] = Int(pid) }
+    if out["tty"] == nil, p.tty != -1, let c = devname(p.tty, S_IFCHR) { out["tty"] = "/dev/" + String(cString: c) }
+    if p.parent == 1 { out["host_pid"] = Int(pid) }
+    pid = p.parent
+}
+if let b = ProcessInfo.processInfo.environment["__CFBundleIdentifier"] { out["bundle"] = String(b.prefix(200)) }
+
 if let p = obj["prompt"] as? String { out["prompt"] = firstLine(p, max: 120) }
 if let m = obj["message"] as? String { out["message"] = firstLine(m, max: 200) }
 
