@@ -18,6 +18,7 @@ struct LaunchOptions {
     var simulateAway: (Double, Double)?
     var stage: Int?          // 홍보·시험용: 이 단계까지 자란 마을로 시작
     var commits: Int?        // 홍보·시험용: 이만큼 커밋한 성벽으로 시작
+    var buildWall: (Double, Double)?   // 홍보용: 시작 초, 간격 초로 커밋해 성벽을 완성한다
     var promo = false        // 홍보용 데모: Claude·Codex·대화 앱 손님이 섞여 나온다
     var record: String?      // 이 폴더에 프레임 PNG를 연속 저장하고 끝낸다
     var recordSecs: Double = 20
@@ -31,6 +32,9 @@ struct LaunchOptions {
             case "--demo": o.demo = true
             case "--promo": o.demo = true; o.promo = true; o.scene.noRain = true
             case "--stage": o.stage = Int(it.next() ?? "")
+            case "--build-wall":
+                let parts = (it.next() ?? "").split(separator: ",").compactMap { Double($0) }
+                if parts.count == 2, parts[1] > 0 { o.buildWall = (parts[0], parts[1]) }
             case "--commits": o.commits = Int(it.next() ?? "")
             case "--record": o.record = it.next()
             case "--record-secs": o.recordSecs = Double(it.next() ?? "") ?? 20
@@ -172,7 +176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if chatGuests { startPresence() }
         }
         if opts.demo {
-            demo = Demo(scene: scene, promo: opts.promo)
+            demo = Demo(scene: scene, promo: opts.promo, buildWall: opts.buildWall)
             demo?.start()
         } else if !opts.noHarbor {
             harbor = DownloadsWatcher { [weak self] c in self?.scene.receive(c) }
@@ -615,7 +619,30 @@ final class Demo {
     private let tools = ["Bash", "Read", "Edit", "Grep", "WebSearch", "Write", "Bash", "Agent", "mcp__linear__get_issue", "Glob"]
     private let cargo = ["여름휴가.jpg", "회의록.pdf", "Figma.dmg", "lofi_beat.mp3", "openapi.yaml", "screen.mov", "report.xlsx"]
 
-    init(scene: VillageScene, promo: Bool = false) { self.scene = scene; self.promo = promo }
+    private let buildWall: (Double, Double)?
+    private var ids: [(id: String, cwd: String, agent: AgentKind)] = []
+
+    init(scene: VillageScene, promo: Bool = false, buildWall: (Double, Double)? = nil) {
+        self.scene = scene; self.promo = promo; self.buildWall = buildWall
+    }
+
+    /// 가장 오른쪽 주민이 이어서 커밋해, 지금 쌓는 성벽 단계를 완성한다.
+    private func commitUntilComplete(every gap: Double) {
+        let goal = (scene.wall.level + 1) * Wall.slots
+        let x = { [scene] (id: String) in scene.villagers[id]?.actor.x ?? 0 }
+        guard let who = ids.max(by: { x($0.id) < x($1.id) }) else { return }
+        let t = Timer.scheduledTimer(withTimeInterval: gap, repeats: true) { [weak self] t in
+            guard let self, self.scene.wall.commits < goal else {
+                t.invalidate()
+                self?.send(HookEvent(name: "Stop", session: who.id, cwd: who.cwd), who.agent)
+                return
+            }
+            var e = HookEvent(name: "PostToolUse", session: who.id, cwd: who.cwd, tool: "Bash")
+            e.commit = true
+            self.send(e, who.agent)
+        }
+        timers.append(t)
+    }
 
     private func send(_ e: HookEvent, _ agent: AgentKind) {
         var e = e
@@ -625,6 +652,9 @@ final class Demo {
 
     func start() {
         for _ in 0..<4 { addSession() }
+        if let (start, gap) = buildWall {
+            DispatchQueue.main.asyncAfter(deadline: .now() + start) { [weak self] in self?.commitUntilComplete(every: gap) }
+        }
         if promo {
             // 대화 앱 손님 둘
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
@@ -651,12 +681,16 @@ final class Demo {
         let prompt = prompts[count % prompts.count]
         let agent = agents[count % agents.count]
         count += 1
+        ids.append((id, cwd, agent))
         var step = Int.random(in: 0..<6)
         send(HookEvent(name: "SessionStart", session: id, cwd: cwd), agent)
         send(HookEvent(name: "UserPromptSubmit", session: id, cwd: cwd, prompt: prompt), agent)
         // 첫 순간부터 다양한 모습이 보이도록 사람마다 다른 단계에서 시작
-        let opening = ["Bash", "Read", "Edit"][(count - 1) % 3]
+        // 성벽 촬영 때는 화면 안의 정해진 자리(대장간, 장터, 광장)에서 일한다
+        let fixed = buildWall == nil ? nil : ["Bash", "mcp__linear__get_issue", "TodoWrite", "Bash"][(count - 1) % 4]
+        let opening = fixed ?? ["Bash", "Read", "Edit"][(count - 1) % 3]
         send(HookEvent(name: "PreToolUse", session: id, cwd: cwd, tool: opening), agent)
+        guard fixed == nil else { return }
         if count == 3 { send(HookEvent(name: "PermissionRequest", session: id, cwd: cwd, tool: "Bash"), agent) }
         let t = Timer.scheduledTimer(withTimeInterval: Double.random(in: 3.5...6), repeats: true) { [weak self] _ in
             guard let self else { return }
@@ -671,7 +705,7 @@ final class Demo {
             } else {
                 let tool = self.tools.randomElement()!
                 var done = HookEvent(name: "PostToolUse", session: id, cwd: cwd, tool: tool)
-                done.commit = tool == "Bash" && Bool.random()
+                done.commit = self.buildWall == nil && tool == "Bash" && Bool.random()
                 self.send(done, agent)
                 self.send(HookEvent(name: "PreToolUse", session: id, cwd: cwd, tool: tool), agent)
             }

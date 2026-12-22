@@ -1,6 +1,6 @@
 # 에이전트 마을 (AgentVillage)
 
-![Dock 위 마을에서 Claude·Codex 주민들이 일하는 모습](docs/village.gif)
+![해 질 녘 마을에서 주민이 커밋할 때마다 성벽이 쌓이고, 완성되자 불꽃놀이가 열리는 모습](docs/village.gif)
 
 Dock 바로 위에 사는 작은 픽셀 마을입니다. Claude Code·Codex 세션 하나가 주민 한 명이 되고,
 에이전트가 하는 일이 마을 생활로 보입니다. `~/Downloads`에 파일이 들어오면 항구에 배가 들어옵니다.
@@ -117,4 +117,4 @@ swift build
 .build/debug/AgentVillage --demo --bg --hour 22 --month 4 --snapshot /tmp/v.png --snap-delay 8
 ```
 
-옵션: `--demo`, `--hour H`, `--month M`, `--bg`(하늘색 배경), `--snapshot 경로`, `--snap-delay 초`, `--no-harbor`, `--no-persist`, `--away-after 초`, `--remind-after 초`(승인 대기 알림까지), `--hover-test`(커서 멈춤과 클릭 흉내), `--simulate-away 시작,끝`(실행 뒤 초), `--quiet`(실제 이벤트 무시), `--fps N`, `--vsync`, `--paused` (측정용. 환경 변수 `AGENTVILLAGE_FPS_LOG=1` 프레임 수, `AGENTVILLAGE_EVENT_LOG=1` 받은 이벤트, `AGENTVILLAGE_DATA_DIR` 데이터 폴더). 홍보 촬영: `--promo`(Claude·Codex·대화 앱 섞인 데모, 비 없음), `--stage 0~4`(자란 마을로 시작), `--commits N`(커밋 N개만큼 쌓은 성벽으로 시작), `--record 폴더 --record-secs 초 --record-fps 장`(프레임 PNG 연속 저장)
+옵션: `--demo`, `--hour H`, `--month M`, `--bg`(하늘색 배경), `--snapshot 경로`, `--snap-delay 초`, `--no-harbor`, `--no-persist`, `--away-after 초`, `--remind-after 초`(승인 대기 알림까지), `--hover-test`(커서 멈춤과 클릭 흉내), `--simulate-away 시작,끝`(실행 뒤 초), `--quiet`(실제 이벤트 무시), `--fps N`, `--vsync`, `--paused` (측정용. 환경 변수 `AGENTVILLAGE_FPS_LOG=1` 프레임 수, `AGENTVILLAGE_EVENT_LOG=1` 받은 이벤트, `AGENTVILLAGE_DATA_DIR` 데이터 폴더). 홍보 촬영: `--promo`(Claude·Codex·대화 앱 섞인 데모, 비 없음), `--stage 0~4`(자란 마을로 시작), `--commits N`(커밋 N개만큼 쌓은 성벽으로 시작), `--build-wall 시작초,간격초`(커밋을 이어서 해 성벽 완성), `--record 폴더 --record-secs 초 --record-fps 장`(프레임 PNG 연속 저장)

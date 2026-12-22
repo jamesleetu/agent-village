@@ -282,6 +282,7 @@ final class VillageScene: SKScene {
     private var minstrels: [(actor: Actor, playUntil: TimeInterval, leaving: Bool, notes: SKEmitterNode)] = []
 
     private var bubbles: [Bubble] = []
+    private weak var wallBubble: Bubble?
     private var lastT: TimeInterval = 0
     private var now: TimeInterval = 0
     private var envClock: TimeInterval = -10
@@ -789,6 +790,12 @@ final class VillageScene: SKScene {
             return
         }
         rebuildWall()
+        // 커밋이 이어지면 앞 말풍선을 치우고 최신 것만 남긴다
+        let replacing = wallBubble != nil
+        if let old = wallBubble {
+            old.node.removeFromParent()
+            bubbles.removeAll { $0 === old }
+        }
         // 쌓은 칸에서 먼지가 인다
         let slot = before.commits % Wall.slots
         confetti(at: CGPoint(x: Wall.center(of: slot, width: waterFrom - 4), y: 12))
@@ -797,6 +804,8 @@ final class VillageScene: SKScene {
             festival("\(Wall.names[before.level]) 완성! 커밋 \(after.commits)개로 쌓았어요 🏰")
         } else {
             say("🧱 \(after.title)", over: v.actor.node, lift: 30)
+            wallBubble = bubbles.last
+            if replacing, let n = wallBubble?.node { n.removeAllActions(); n.alpha = 1 }
         }
     }
 
@@ -1029,6 +1038,7 @@ final class VillageScene: SKScene {
         let n = makePill(text, bg: SKColor(white: 0.08, alpha: 0.78))
         n.alpha = 0
         n.run(.fadeIn(withDuration: 0.2))
+        n.zPosition = 5   // 이름표에 가려지지 않게
         ui.addChild(n)
         bubbles.append(Bubble(node: n, anchor: anchor, fixed: fixed, lift: lift, expires: now + secs))
     }
