@@ -1,8 +1,8 @@
 # jamesleetu/homebrew-tap 의 Casks/agent-village.rb 로 복사해서 쓴다.
 # 릴리스마다 version 과 sha256 을 Release 워크플로 요약에 나온 값으로 바꾼다.
 cask "agent-village" do
-  version "0.1.4"
-  sha256 "7cfeb2131b098c36b29667b01d112754bb58cb2004c16730f77c97b40dadae10"
+  version "0.1.5"
+  sha256 "ea08b3083f1bebc9482faa06fb5de7fc7ad7250fe4819ad4196d88c5d50d9802"
 
   url "https://github.com/jamesleetu/agent-village/releases/download/v#{version}/AgentVillage-#{version}.dmg"
   name "AgentVillage"
