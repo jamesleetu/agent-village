@@ -12,6 +12,7 @@ enum Paths {
         return u
     }()
     static var events: URL { base.appendingPathComponent("events.jsonl") }
+    static var lock: URL { base.appendingPathComponent("app.lock") }
     static var state: URL { base.appendingPathComponent("state.json") }
 }
 
@@ -57,26 +58,61 @@ struct HookEvent {
     }
 }
 
-/// Claude Code 훅이 한 줄씩 덧붙이는 events.jsonl을 꼬리 읽기 한다.
+/// 이벤트 파일을 어디까지 읽었는가. 성벽 수와 한 파일에 같이 저장해, 다시 켜도 커밋을 빠뜨리거나 두 번 세지 않는다.
+struct EventCursor: Codable, Equatable {
+    var file: UInt64 = 0     // inode. 0이면 읽던 파일이 없다
+    var offset: UInt64 = 0   // 끝까지 읽은 줄의 끝
+}
+
+/// 훅이 한 줄씩 덧붙이는 events.jsonl을 꼬리 읽기 한다.
 final class EventFeed {
     private let url: URL
-    private var offset: UInt64 = 0
-    private var pending = Data()
+    private var reading: URL { url.deletingLastPathComponent().appendingPathComponent("events.reading.jsonl") }
+    private let store: Store
+    private var cursor = EventCursor()
     private var timer: Timer?
     private let onEvent: (HookEvent) -> Void
 
-    init(url: URL = Paths.events, onEvent: @escaping (HookEvent) -> Void) {
+    /// 기록을 저장하지 않는 실행(시험)은 파일을 지우지 않고 새로 오는 것만 읽는다.
+    init(url: URL = Paths.events, store: Store, onEvent: @escaping (HookEvent) -> Void) {
         self.url = url
+        self.store = store
         self.onEvent = onEvent
     }
 
+    /// 꺼져 있는 동안 쌓인 커밋을 세고 지난 기록을 지운다. 켤 때 한 번, start() 전에 부른다.
+    func catchUp() -> Int {
+        guard store.persist else {
+            cursor = EventCursor(file: Self.inode(url), offset: Self.size(url))
+            return 0
+        }
+        var missed = 0
+        // 읽은 자리를 남기지 않던 예전 버전의 기록은 이미 센 커밋일 수 있어 세지 않는다
+        if let saved = store.s.cursor {
+            for file in [reading, url] {
+                let id = Self.inode(file)
+                guard id != 0, file == url || id == saved.file else { continue }
+                cursor = EventCursor(file: id, offset: id == saved.file ? saved.offset : 0)
+                read(file) { if $0.commit { missed += 1 } }
+            }
+        }
+        store.s.commits = (store.s.commits ?? 0) + missed
+        store.s.xp += missed * 3
+        cursor = EventCursor()
+        store.s.cursor = cursor
+        // 센 것을 저장하지 못했으면 기록을 남겨 둔다
+        guard store.save() else {
+            cursor = EventCursor(file: Self.inode(url), offset: Self.size(url))
+            store.s.cursor = cursor
+            return missed
+        }
+        for f in ["events.old.jsonl", "events.reading.jsonl", url.lastPathComponent] {
+            try? FileManager.default.removeItem(at: url.deletingLastPathComponent().appendingPathComponent(f))
+        }
+        return missed
+    }
+
     func start() {
-        let fm = FileManager.default
-        // 지난 기록은 다시 재생하지 않고 지운다 (예전 방식은 코드·명령 결과까지 담고 있었다).
-        let old = url.deletingLastPathComponent().appendingPathComponent("events.old.jsonl")
-        try? fm.removeItem(at: old)
-        try? fm.removeItem(at: url)
-        offset = 0
         // 파일이 커지거나 새로 생길 때만 읽는다. 혹시 놓친 알림에 대비해 10초마다 한 번 더 본다.
         watch()
         timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
@@ -85,6 +121,15 @@ final class EventFeed {
             self.poll()
         }
         timer?.tolerance = 2
+    }
+
+    /// 앱을 끌 때: 마저 읽고, 요청 글귀가 남지 않게 지운다.
+    func finish() {
+        timer?.invalidate()
+        fileSource?.cancel()
+        dirSource?.cancel()
+        read(url, onEvent)
+        rotate()
     }
 
     private var fileSource: DispatchSourceFileSystemObject?
@@ -126,41 +171,52 @@ final class EventFeed {
         fileSource = f
     }
 
-    private func poll() {
-        read(url)
-        // 다 읽은 기록이 쌓이면 지운다. 옮긴 사이에 덧붙은 줄까지 마저 읽고 나서 지운다.
-        if offset > 256_000 {
-            let fm = FileManager.default
-            let reading = url.deletingLastPathComponent().appendingPathComponent("events.reading.jsonl")
-            try? fm.removeItem(at: reading)
-            guard (try? fm.moveItem(at: url, to: reading)) != nil else { return }
-            read(reading)
-            try? fm.removeItem(at: reading)
-            offset = 0
-            pending.removeAll()
-        }
+    func poll() {
+        read(url, onEvent)
+        // 다 읽은 기록이 쌓이면 지운다
+        if cursor.offset > 256_000 { rotate() }
     }
 
-    private func read(_ file: URL) {
+    /// 읽은 기록을 지운다. 옮긴 사이에 덧붙은 줄까지 마저 읽고, 저장이 끝난 뒤에 지운다.
+    private func rotate() {
+        let fm = FileManager.default
+        guard store.persist, cursor.offset > 0 else { return }
+        try? fm.removeItem(at: reading)
+        guard (try? fm.moveItem(at: url, to: reading)) != nil else { return }
+        read(reading, onEvent)
+        cursor = EventCursor()
+        store.s.cursor = cursor
+        if store.save() { try? fm.removeItem(at: reading) }
+    }
+
+    private static func attributes(_ u: URL) -> [FileAttributeKey: Any]? { try? FileManager.default.attributesOfItem(atPath: u.path) }
+    private static func inode(_ u: URL) -> UInt64 { (attributes(u)?[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0 }
+    private static func size(_ u: URL) -> UInt64 { (attributes(u)?[.size] as? NSNumber)?.uint64Value ?? 0 }
+
+    private func read(_ file: URL, _ deliver: (HookEvent) -> Void) {
         guard let fh = try? FileHandle(forReadingFrom: file) else { return }
         defer { try? fh.close() }
-        guard let end = try? fh.seekToEnd() else { return }
-        if end < offset { offset = 0; pending.removeAll() }
-        guard end > offset else { return }
-        try? fh.seek(toOffset: offset)
-        let data = fh.readData(ofLength: Int(end - offset))
-        offset += UInt64(data.count)
-        pending.append(data)
-        while let nl = pending.firstIndex(of: 0x0A) {
-            let line = pending.subdata(in: pending.startIndex..<nl)
-            pending = pending.subdata(in: (nl + 1)..<pending.endIndex)
+        var st = stat()
+        guard fstat(fh.fileDescriptor, &st) == 0 else { return }
+        // 파일이 바뀌었거나 줄었으면 처음부터 읽는다
+        if UInt64(st.st_ino) != cursor.file || UInt64(st.st_size) < cursor.offset { cursor = EventCursor(file: UInt64(st.st_ino)) }
+        guard UInt64(st.st_size) > cursor.offset, (try? fh.seek(toOffset: cursor.offset)) != nil,
+              let data = try? fh.readToEnd() else { return }
+        var from = data.startIndex
+        // 덜 쓰인 마지막 줄은 다음에 읽는다
+        while let nl = data[from...].firstIndex(of: 0x0A) {
+            let line = data.subdata(in: from..<nl)
+            from = nl + 1
+            // 처리하는 중에 저장되어도 맞도록 한 줄씩 옮긴다
+            cursor.offset += UInt64(line.count + 1)
+            store.s.cursor = cursor
             guard !line.isEmpty,
                   let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
             // Codex 훅은 {"agent":"codex","e":{…}} 로 감싸서 남긴다
             let payload = (obj["e"] as? [String: Any]) ?? obj
             guard var ev = HookEvent(json: payload) else { continue }
             if let a = obj["agent"] as? String, let k = AgentKind(rawValue: a) { ev.agent = k }
-            onEvent(ev)
+            deliver(ev)
         }
     }
 }
@@ -274,23 +330,63 @@ struct VillageState: Codable {
     var sessions = 0
     var crates: [String: Int] = [:]
     var stage = 0
-    /// 성벽을 쌓은 커밋 수. 이 값이 없는 예전 저장 파일도 읽히도록 옵셔널로 둔다.
+    /// 성벽을 쌓은 커밋 수
     var commits: Int?
+    /// 이벤트 파일을 읽은 자리. 예전 버전의 저장 파일에는 없다
+    var cursor: EventCursor?
+
+    init() {}
+
+    /// 없는 값은 기본값으로 둔다. 항목이 늘어도 예전 저장 파일을 읽을 수 있다.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func int(_ k: CodingKeys) throws -> Int { max(0, try c.decodeIfPresent(Int.self, forKey: k) ?? 0) }
+        xp = try int(.xp); tools = try int(.tools); turns = try int(.turns)
+        downloads = try int(.downloads); sessions = try int(.sessions)
+        crates = try c.decodeIfPresent([String: Int].self, forKey: .crates) ?? [:]
+        stage = min(try int(.stage), Store.thresholds.count - 1)
+        commits = try c.decodeIfPresent(Int.self, forKey: .commits).map { max(0, $0) }
+        cursor = try c.decodeIfPresent(EventCursor.self, forKey: .cursor)
+    }
 }
 
 final class Store {
     var s = VillageState()
     let persist: Bool
 
-    init(persist: Bool) {
+    private let url: URL
+    private var backup: URL { url.deletingLastPathComponent().appendingPathComponent("state.backup.json") }
+
+    /// persist가 아니어도 load면 읽기만 한다 (촬영, 두 번째로 뜬 마을).
+    init(persist: Bool, load: Bool = false, url: URL = Paths.state) {
         self.persist = persist
-        if persist, let d = try? Data(contentsOf: Paths.state),
-           let v = try? JSONDecoder().decode(VillageState.self, from: d) { s = v }
+        self.url = url
+        guard persist else {
+            if load, let d = try? Data(contentsOf: url), let v = Self.decode(d) { s = v }
+            return
+        }
+        if let d = try? Data(contentsOf: url), let v = Self.decode(d) {
+            s = v
+            // 잘 읽힌 기록을 켤 때마다 하나 남겨 둔다
+            try? d.write(to: backup, options: .atomic)
+            return
+        }
+        // 읽지 못하는 기록은 덮어쓰지 않고 옆으로 치운 뒤, 지난번 기록으로 이어 간다
+        let fm = FileManager.default
+        if fm.fileExists(atPath: url.path) {
+            let aside = url.deletingLastPathComponent().appendingPathComponent("state.broken-\(Int(Date().timeIntervalSince1970)).json")
+            try? fm.moveItem(at: url, to: aside)
+            NSLog("AgentVillage: 마을 기록을 읽지 못해 %@ 로 옮겼어요", aside.lastPathComponent)
+        }
+        if let d = try? Data(contentsOf: backup), let v = Self.decode(d) { s = v }
     }
 
-    func save() {
-        guard persist, let d = try? JSONEncoder().encode(s) else { return }
-        try? d.write(to: Paths.state, options: .atomic)
+    private static func decode(_ d: Data) -> VillageState? { try? JSONDecoder().decode(VillageState.self, from: d) }
+
+    @discardableResult
+    func save() -> Bool {
+        guard persist, let d = try? JSONEncoder().encode(s) else { return false }
+        return (try? d.write(to: url, options: .atomic)) != nil
     }
 
     static let thresholds = [0, 60, 250, 800, 2000]

@@ -95,6 +95,18 @@ enum Jump {
 enum AgentProcess {
     private static let shells: Set<String> = ["sh", "bash", "zsh", "dash", "fish", "sandbox-exec"]
 
+    /// 에이전트가 끝났는가. 같은 번호를 나중에 뜬 다른 프로세스가 쓰고 있어도 끝난 것으로 본다.
+    static func hasExited(_ pid: pid_t, seen: Date) -> Bool {
+        guard pid > 1 else { return false }
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0 else { return false }
+        if size == 0 || Int32(info.kp_proc.p_stat) == SZOMB { return true }
+        let tv = info.kp_proc.p_un.__p_starttime
+        return Double(tv.tv_sec) > seen.timeIntervalSince1970 + 1
+    }
+
     /// 승인을 받아 명령이 돌고 있는가.
     /// 승인 자체는 훅으로 오지 않아서, 기다리기 시작한 뒤에 에이전트가 띄운 셸이 있는지로 안다.
     /// 훅도 셸로 돌기 때문에 5초 넘게 산 것만 센다.

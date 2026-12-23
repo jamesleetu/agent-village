@@ -91,7 +91,8 @@ brew install --cask jamesleetu/tap/agent-village
 연결은 `~/.claude/settings.json`에 훅을 추가합니다. 다른 훅과 설정은 그대로 두고, 처음 한 번 `settings.json.bak-agentvillage` 백업을 남깁니다.
 훅은 앱 안의 작은 도우미 `village-hook`을 부릅니다. 도우미는 이벤트 이름, 세션, 작업 폴더, 도구 이름, 요청 첫 줄(최대 120자), 알림 문구 첫 줄(최대 200자), 창을 찾기 위한 터미널 장치 이름과 앱 정보(프로세스 번호, 번들 ID), git 커밋을 했는지 여부만 골라
 `~/Library/Application Support/AgentVillage/events.jsonl`(본인만 읽기 가능)에 한 줄로 남기고, 코드·명령 결과는 저장하지 않습니다.
-마을은 읽은 기록을 지웁니다. 앱이 꺼져 있거나 지워져도 에이전트 동작에는 영향이 없습니다.
+마을은 읽은 기록을 지웁니다. 앱이 꺼져 있으면 요청이나 폴더 이름은 남기지 않고, 다시 켰을 때 성벽에 쌓을 커밋 사실만 남깁니다.
+앱이 꺼져 있거나 지워져도 에이전트 동작에는 영향이 없습니다.
 앱을 옮기면 다음 실행 때 훅 경로를 스스로 고칩니다.
 터미널에서는 `AgentVillage.app/Contents/MacOS/AgentVillage --install-hooks [claude|codex|all]` / `--uninstall-hooks`. Homebrew로 지우면 훅도 함께 빠집니다.
 

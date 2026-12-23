@@ -13,6 +13,7 @@ cd "$(dirname "$0")/.."
 : "${VERSION:?VERSION 을 지정하세요 (예: VERSION=0.1.0)}"
 export VERSION
 
+swift test
 scripts/bundle.sh --universal
 
 DMG=build/AgentVillage-$VERSION.dmg

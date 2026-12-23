@@ -68,6 +68,7 @@ struct LaunchOptions {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let opts: LaunchOptions
     let store: Store
+    private var lock: InstanceLock?
     var panel: NSPanel!
     var skView: VillageView!
     var reminder: WaitReminder?
@@ -98,7 +99,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     init(opts: LaunchOptions) {
         self.opts = opts
-        store = Store(persist: opts.scene.persist)
+        // 마을이 둘 떠 있으면 나중에 뜬 쪽은 기록을 건드리지 않는다. 업데이트로 다시 켜질 때를 위해 잠깐 기다려 본다.
+        if opts.scene.persist && opts.snapshot == nil {
+            for _ in 0..<10 {
+                lock = InstanceLock(url: Paths.lock)
+                if lock != nil { break }
+                usleep(200_000)
+            }
+        }
+        store = Store(persist: lock != nil, load: opts.scene.persist)
         if let st = opts.stage, Store.thresholds.indices.contains(st) {
             store.s.xp = Store.thresholds[st] + 10
             store.s.stage = st
@@ -125,6 +134,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         skView.preferredFramesPerSecond = opts.fps ?? 12
         skView.ignoresSiblingOrder = true
         panel.contentView = skView
+
+        // 꺼져 있던 동안의 커밋은 마을을 그리기 전에 센다
+        var missed = 0
+        if !opts.demo && !opts.quiet {
+            let logEvents = ProcessInfo.processInfo.environment["AGENTVILLAGE_EVENT_LOG"] != nil
+            let started = Date()
+            feed = EventFeed(store: store) { [weak self] e in
+                if logEvents { fputs(String(format: "%.2f %@ %@\n", Date().timeIntervalSince(started), e.name, e.session), stderr) }
+                self?.scene.handle(e)
+            }
+            missed = feed?.catchUp() ?? 0
+        }
 
         scene = VillageScene(size: frame.size, store: store, opts: opts.scene)
         if opts.background { scene.backgroundColor = NSColor(calibratedRed: 0.55, green: 0.72, blue: 0.9, alpha: 1) }
@@ -166,13 +187,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !opts.demo && !opts.quiet {
             reminder = WaitReminder(scene: scene, enabled: Bundle.main.bundlePath.hasSuffix(".app"), after: opts.remindAfter)
             scene.onWaitOver = { [weak self] id in self?.reminder?.clear([id]) }
-            let logEvents = ProcessInfo.processInfo.environment["AGENTVILLAGE_EVENT_LOG"] != nil
-            let started = Date()
-            feed = EventFeed { [weak self] e in
-                if logEvents { fputs(String(format: "%.2f %@ %@\n", Date().timeIntervalSince(started), e.name, e.session), stderr) }
-                self?.scene.handle(e)
-            }
             feed?.start()
+            if missed > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.scene.welcomeBack(commits: missed) }
+            }
             if chatGuests { startPresence() }
         }
         if opts.demo {
@@ -192,7 +210,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             self?.relayout()
         }
-        Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.store.save() }
+        Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            self?.store.save()
+            self?.scene.dismissGone()
+        }
 
         if opts.snapshot == nil && !opts.demo && !UserDefaults.standard.bool(forKey: "onboarded") {
             onboarding.show()
@@ -208,7 +229,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    func applicationWillTerminate(_ notification: Notification) { store.save() }
+    func applicationWillTerminate(_ notification: Notification) {
+        // 먼저 풀어서, 끝내는 사이에 온 훅이 요청 글귀를 남기지 않게 한다
+        lock?.release()
+        feed?.finish()
+        store.save()
+    }
 
     func stripFrame() -> NSRect {
         let screen = NSScreen.screens.first ?? NSScreen.main!

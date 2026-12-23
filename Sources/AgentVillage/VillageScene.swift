@@ -80,6 +80,8 @@ final class Villager {
     var prompt = ""
     var duplicate = false
     var place = SessionPlace()
+    /// 같은 에이전트 번호를 두 번 이상 봤는가. 훅마다 잠깐 떴다 사라지는 프로세스를 에이전트로 잘못 알지 않게 한다.
+    var agentConfirmed = false
     /// 승인을 기다리기 시작한 때와, 이번 기다림을 이미 알렸는지
     var waitingSince: Date?
     var reminded = false
@@ -578,7 +580,10 @@ final class VillageScene: SKScene {
         }
         let v = ensureVillager(e)
         v.lastEvent = Date()
-        if !e.place.isEmpty { v.place = e.place }
+        if !e.place.isEmpty {
+            v.agentConfirmed = e.place.agentPID > 1 && e.place.agentPID == v.place.agentPID
+            v.place = e.place
+        }
         switch e.name {
         case "SessionStart":
             break
@@ -1219,6 +1224,27 @@ final class VillageScene: SKScene {
         v.leader.removeFromParent()
         refreshDuplicates()
         onChange?()
+    }
+
+    /// 터미널을 닫거나 강제로 끝내 SessionEnd 없이 사라진 세션의 주민을 돌려보낸다.
+    func dismissGone() {
+        let gone = villagers.values.filter {
+            $0.state != .leaving && $0.agentConfirmed && AgentProcess.hasExited($0.place.agentPID, seen: $0.lastEvent)
+        }
+        guard !gone.isEmpty else { return }
+        gone.forEach { setState($0, .leaving) }
+        onChange?()
+    }
+
+    /// 꺼져 있는 동안 쌓인 커밋을 알린다. 성벽에는 이미 들어가 있다.
+    func welcomeBack(commits n: Int) {
+        guard n > 0 else { return }
+        let before = Wall(commits: wall.commits - n)
+        if !before.isFinished, wall.isFinished || wall.level > before.level {
+            festival("쉬는 동안 커밋 \(n)개로 \(Wall.names[before.level])까지 다 쌓았어요 🏰")
+        } else {
+            say("🧱 쉬는 동안 커밋 \(n)개를 쌓았어요", over: fire, lift: 40, secs: 7)
+        }
     }
 
     private func cleanupStale() {

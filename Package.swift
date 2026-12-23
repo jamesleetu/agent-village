@@ -20,5 +20,6 @@ let package = Package(
             ]
         ),
         .executableTarget(name: "village-hook", path: "Sources/VillageHook"),
+        .testTarget(name: "AgentVillageTests", dependencies: ["AgentVillage", "village-hook"], path: "Tests/AgentVillageTests"),
     ]
 )

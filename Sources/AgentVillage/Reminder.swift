@@ -34,6 +34,7 @@ final class WaitReminder: NSObject, UNUserNotificationCenterDelegate {
     private func check() {
         let limit = threshold()
         guard limit > 0 else { return }
+        if scene.villagers.values.contains(where: { $0.state == .waiting }) { scene.dismissGone() }
         for v in scene.villagers.values {
             guard v.state == .waiting, let since = v.waitingSince, !v.reminded else { continue }
             askOnce()

@@ -101,32 +101,46 @@ enum HookInstaller {
     fileprivate static func rewrite(_ t: HookTarget, add: Bool) throws {
         let fm = FileManager.default
         let url = t.settingsURL
+        // dotfiles 저장소처럼 링크로 관리하는 파일은 링크를 두고 원본을 고친다
+        let real = try target(of: url)
         var root: [String: Any] = [:]
-        if let d = try? Data(contentsOf: url) {
+        var old: Data?
+        // 파일이 있는데 읽지 못하면 멈춘다. 빈 설정으로 여기고 덮어쓰면 안 된다.
+        if fm.fileExists(atPath: real.path) {
             do {
-                guard let obj = try JSONSerialization.jsonObject(with: d) as? [String: Any] else {
-                    throw Failure.unreadable(t.displayPath, "최상위가 객체가 아니에요")
+                let d = try Data(contentsOf: real)
+                old = d
+                if !d.allSatisfy({ [0x20, 0x09, 0x0A, 0x0D].contains($0) }) {
+                    guard let obj = try JSONSerialization.jsonObject(with: d) as? [String: Any] else {
+                        throw Failure.unreadable(t.displayPath, "최상위가 객체가 아니에요")
+                    }
+                    root = obj
                 }
-                root = obj
             } catch let e as Failure { throw e } catch { throw Failure.unreadable(t.displayPath, error.localizedDescription) }
-            let backup = url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent + ".bak-agentvillage")
-            if !fm.fileExists(atPath: backup.path) { try? fm.copyItem(at: url, to: backup) }
         } else if !add {
             return
         }
 
+        if let h = root["hooks"], !(h is [String: Any]) { throw Failure.unreadable(t.displayPath, "hooks가 객체가 아니에요") }
         var hooks = root["hooks"] as? [String: Any] ?? [:]
         // 우리 훅만 걷어낸다
         for (ev, value) in hooks {
-            guard let groups = value as? [[String: Any]] else { continue }
+            guard let groups = value as? [[String: Any]] else {
+                if add && t.events.contains(ev) { throw Failure.unreadable(t.displayPath, "hooks.\(ev)의 모양이 달라요") }
+                continue
+            }
+            var removed = false
             let kept: [[String: Any]] = groups.compactMap { g in
-                var g = g
-                let hs = (g["hooks"] as? [[String: Any]] ?? []).filter { !(($0["command"] as? String) ?? "").contains(mark) }
+                guard let all = g["hooks"] as? [[String: Any]] else { return g }
+                let hs = all.filter { !(($0["command"] as? String) ?? "").contains(mark) }
+                guard hs.count != all.count else { return g }
+                removed = true
                 if hs.isEmpty { return nil }
+                var g = g
                 g["hooks"] = hs
                 return g
             }
-            hooks[ev] = kept.isEmpty ? nil : kept
+            if removed { hooks[ev] = kept.isEmpty ? nil : kept }
         }
         if add {
             for ev in t.events {
@@ -139,8 +153,28 @@ enum HookInstaller {
         }
         root["hooks"] = hooks.isEmpty ? nil : hooks
 
-        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createDirectory(at: real.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let mode = (try? fm.attributesOfItem(atPath: real.path))?[.posixPermissions]
+        if let old {
+            // 처음 고치기 전 모습을 한 번 남긴다. 남기지 못하면 고치지 않는다.
+            let backup = url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent + ".bak-agentvillage")
+            if !fm.fileExists(atPath: backup.path) {
+                try old.write(to: backup, options: .atomic)
+                if let mode { try? fm.setAttributes([.posixPermissions: mode], ofItemAtPath: backup.path) }
+            }
+        }
         let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-        try (out + Data("\n".utf8)).write(to: url, options: .atomic)
+        try (out + Data("\n".utf8)).write(to: real, options: .atomic)
+        if let mode { try? fm.setAttributes([.posixPermissions: mode], ofItemAtPath: real.path) }
+    }
+
+    /// 링크를 끝까지 따라간 실제 파일. 링크가 가리키는 파일이 아직 없어도 그 자리를 돌려준다.
+    private static func target(of url: URL) throws -> URL {
+        var u = url
+        for _ in 0..<16 {
+            guard let to = try? FileManager.default.destinationOfSymbolicLink(atPath: u.path) else { return u }
+            u = URL(fileURLWithPath: to, relativeTo: u.deletingLastPathComponent()).standardizedFileURL
+        }
+        throw Failure.unreadable(url.path, "링크가 끝없이 이어져요")
     }
 }
